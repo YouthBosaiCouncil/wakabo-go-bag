@@ -1,260 +1,328 @@
-"use client";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import {
+  ChartColumn,
+  GraduationCap,
+  Link2,
+  Megaphone,
+  Play,
+  Square,
+  Trash2,
+  UsersRound,
+  Globe2,
+} from "lucide-react";
+import { matches } from "@/domain/search";
 import { api } from "@/lib/api";
-import { Button, Card } from "@/components/ui";
-import type {
-  Catalog,
-  SessionKind,
-  SessionRecord,
-  TeamRecord,
-} from "@/domain/model";
-import type { NotificationType } from "@/types";
-export default function SessionManager({
-  catalogs,
-  sessions,
-  activeId,
-  onChanged,
-  onResults,
-  setNotification,
-}: {
-  catalogs: Catalog[];
-  sessions: SessionRecord[];
-  activeId: string | null;
-  onChanged: () => void;
-  onResults: (id: string) => void;
-  setNotification: (n: NotificationType) => void;
-}) {
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState<SessionKind>("public");
-  const [catalogId, setCatalogId] = useState("");
-  const [teamCount, setTeamCount] = useState(5);
-  const [busy, setBusy] = useState(false);
-  const running = useRef(false);
-  const [teams, setTeams] = useState<Record<string, TeamRecord[]>>({});
-  const [expanded, setExpanded] = useState<string | null>(null);
-  async function action(path: string, method = "POST", body?: unknown) {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    try {
-      await api(path, { method, body });
-      onChanged();
-      setNotification({ type: "success", message: "保存しました。" });
-    } catch (error) {
-      setNotification({
-        type: "error",
-        message:
-          error instanceof Error ? error.message : "操作に失敗しました。",
-      });
-    } finally {
-      running.current = false;
-      setBusy(false);
+import { Button, ItemArt, Loading, Problem } from "@/components/ui";
+import type { SessionSummary } from "@/domain/model";
+import {
+  ActionDialog,
+  DirectoryHeader,
+  fetchSessions,
+  NameFilter,
+  useDirectory,
+  type ManagerProps,
+} from "./Directory";
+import SessionForm from "./SessionForm";
+import InvitationDialog from "./InvitationDialog";
+
+const ResultsDashboard = dynamic(() => import("./ResultsDashboard"), {
+  loading: () => <Loading>集計を読み込み中…</Loading>,
+});
+
+const kinds = {
+  public: { label: "公開", icon: Globe2 },
+  workshop: { label: "コード式", icon: UsersRound },
+  lesson: { label: "授業", icon: GraduationCap },
+};
+
+const operations = {
+  open: { title: "受付を開始しますか？", label: "受付を開始", message: "受付を開始しました。" },
+  closed: { title: "受付を終了しますか？", label: "受付を終了", message: "受付を終了しました。" },
+  publish: {
+    title: "公開ワークに設定しますか？",
+    label: "トップに公開",
+    message: "公開ワークを切り替えました。",
+  },
+  delete: {
+    title: "セッションを削除しますか？",
+    label: "削除する",
+    message: "セッションを削除しました。",
+  },
+};
+
+type Dialog =
+  | { kind: "create" }
+  | { kind: "codes" | "results"; row: SessionSummary }
+  | { kind: "action"; action: keyof typeof operations; row: SessionSummary };
+
+function displayStatus(row: SessionSummary, activeId?: string | null) {
+  return row.status === "open" && row.kind === "public" && row.id !== activeId
+    ? "waiting"
+    : row.status;
+}
+
+const statuses = { waiting: "公開待ち", open: "受付中", closed: "受付終了", deleting: "削除中" };
+
+export default function SessionManager({ switchTab, notify }: ManagerProps) {
+  const { entries, loading, activeSessionId, error, nextCursor, refresh } =
+    useDirectory(fetchSessions);
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+
+  const returnTo = useRef<{ id: string; scrollTop: number } | null>(null);
+  useLayoutEffect(() => {
+    if (dialog || !returnTo.current) return;
+    window.scrollTo({ top: returnTo.current.scrollTop, behavior: "instant" });
+    document.getElementById("result-" + returnTo.current.id)?.focus({ preventScroll: true });
+    returnTo.current = null;
+  }, [dialog]);
+
+  function done(message: string) {
+    if (dialog?.kind === "create") {
+      setQuery("");
+      setStatus("");
     }
+    setDialog(null);
+    notify({ type: "success", message });
+    refresh();
   }
-  async function showTeams(id: string) {
-    if (expanded === id) {
-      setExpanded(null);
-      return;
-    }
-    setExpanded(id);
-    if (teams[id]) return;
-    try {
-      const data = await api<TeamRecord[]>(`/sessions/${id}/teams`);
-      setTeams((old) => ({ ...old, [id]: data }));
-    } catch (error) {
-      setNotification({
-        type: "error",
-        message:
-          error instanceof Error ? error.message : "コードを取得できません。",
-      });
-      setExpanded(null);
-    }
-  }
+  const close = () => setDialog(null);
+  if (dialog?.kind === "results")
+    return <ResultsDashboard sessionId={dialog.row.id} onBack={close} />;
+
+  const rows = entries.filter(
+    (row) =>
+      matches(row.name, query) &&
+      (!status ||
+        (status === "active"
+          ? activeSessionId === row.id
+          : status === displayStatus(row, activeSessionId))),
+  );
+  const current = entries.find((entry) => entry.id === activeSessionId);
+
   return (
-    <section className="space-y-6">
-      <h2 className="text-2xl font-bold">セッション管理</h2>
-      <Card>
-        <h3 className="text-xl font-bold mb-4">新しいセッション</h3>
-        <form
-          className="grid gap-4 sm:grid-cols-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void action("/sessions", "POST", {
-              name,
-              kind,
-              itemListId: catalogId,
-              teamCount,
-            });
-          }}
+    <section>
+      <DirectoryHeader
+        switchTab={switchTab}
+        loading={loading}
+        refresh={refresh}
+        create={() => setDialog({ kind: "create" })}
+      />
+      <NameFilter query={query} onChange={setQuery} label="セッション名で検索">
+        <select
+          aria-label="受付状態"
+          value={status}
+          onChange={(event) => setStatus(event.target.value)}
         >
-          <label className="space-y-1">
-            セッション名
-            <input
-              aria-label="セッション名"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={100}
-              required
-              className="block w-full rounded border border-border bg-input p-2"
-            />
-          </label>
-          <label className="space-y-1">
-            種類
-            <select
-              aria-label="種類"
-              value={kind}
-              onChange={(e) => setKind(e.target.value as SessionKind)}
-              className="block w-full rounded border border-border bg-input p-2"
-            >
-              <option value="public">公開ワークショップ</option>
-              <option value="workshop">コード式ワークショップ</option>
-              <option value="lesson">授業（チーム）</option>
-            </select>
-          </label>
-          <label className="space-y-1">
-            教材
-            <select
-              aria-label="教材"
-              value={catalogId}
-              onChange={(e) => setCatalogId(e.target.value)}
-              required
-              className="block w-full rounded border border-border bg-input p-2"
-            >
-              <option value="">教材を選択</option>
-              {catalogs.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} v{c.version}
-                </option>
-              ))}
-            </select>
-          </label>
-          {kind === "lesson" && (
-            <label>
-              チーム数
-              <input
-                aria-label="チーム数"
-                type="number"
-                min={1}
-                max={50}
-                value={teamCount}
-                onChange={(e) => setTeamCount(Number(e.target.value))}
-                className="block w-full rounded border border-border bg-input p-2"
-                required
-              />
-            </label>
+          <option value="">すべての状態</option>
+          <option value="active">トップに公開中</option>
+          {Object.entries(statuses).map(([value, label]) => (
+            <option value={value} key={value}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </NameFilter>
+      {error && <Problem retry={() => refresh()}>{error}</Problem>}
+      {loading && !entries.length && <Loading>セッションを読み込み中…</Loading>}
+      {!loading && !error && !rows.length && (
+        <div className="surface empty-state">
+          <ItemArt item={{ icon: "backpack", name: "バッグ" }} size={78} />
+          {entries.length ? (
+            <p>表示中の一覧に一致するセッションはありません。</p>
+          ) : (
+            <>
+              <h2>最初のセッションを作りましょう</h2>
+              <p>教材と参加方法を選んで、ワークを準備できます。</p>
+              <Button onClick={() => setDialog({ kind: "create" })}>新しいセッション</Button>
+            </>
           )}
-          <div className="sm:col-span-2">
-            <p className="text-sm text-muted-foreground mb-3">
-              教材は作成時点の内容に固定されます。作成後に受付を開始してください。
+        </div>
+      )}
+      {!!rows.length && (
+        <div className="surface directory" aria-busy={loading}>
+          <div className="directory-labels" aria-hidden="true">
+            <span>セッション</span>
+            <span>教材</span>
+            <span>状態</span>
+          </div>
+          <ul aria-label="セッション一覧">
+            {rows.map((row) => {
+              const { icon: Icon, label } = kinds[row.kind];
+              const active = row.id === activeSessionId;
+              const state = displayStatus(row, activeSessionId);
+              const deleting = row.status === "deleting";
+              const open = row.status === "open";
+              const action = (op: keyof typeof operations) =>
+                setDialog({ kind: "action", action: op, row });
+              return (
+                <li key={row.id} className="directory-row">
+                  <div className="listing-name">
+                    <span className={"kind-icon " + row.kind}>
+                      <Icon size={25} />
+                    </span>
+                    <div>
+                      <h2>{row.name}</h2>
+                      <div className="row-info">
+                        <span>
+                          {label}
+                          {row.kind === "lesson" && "・" + row.teamCount + "チーム"}
+                        </span>
+                        {active && (
+                          <span className="active-flag">
+                            <Megaphone size={15} />
+                            トップに公開中
+                          </span>
+                        )}
+                        {row.archived && <span>移行済み・参照専用</span>}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="row-catalog">
+                    <ItemArt item={{ name: "バッグ", icon: "backpack" }} size={32} />
+                    <span>
+                      {row.catalog.name} <b>v{row.catalog.version}</b>
+                    </span>
+                  </div>
+                  <div className={"row-status " + state}>{statuses[state]}</div>
+                  <div className="row-actions">
+                    {!deleting && (
+                      <>
+                        {!row.archived && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => action(open ? "closed" : "open")}
+                          >
+                            {open ? (
+                              <>
+                                <Square size={15} />
+                                受付を終了
+                              </>
+                            ) : (
+                              <>
+                                <Play size={15} />
+                                受付を開始
+                              </>
+                            )}
+                          </Button>
+                        )}
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          id={"result-" + row.id}
+                          onClick={() => {
+                            returnTo.current = { id: row.id, scrollTop: window.scrollY };
+                            setDialog({ kind: "results", row });
+                          }}
+                        >
+                          <ChartColumn size={16} />
+                          集計結果
+                        </Button>
+                        {row.kind !== "public" && !row.archived && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setDialog({ kind: "codes", row })}
+                          >
+                            <Link2 size={17} />
+                            参加コード
+                          </Button>
+                        )}
+                        {row.kind === "public" && open && !active && !row.archived && (
+                          <Button size="sm" onClick={() => action("publish")}>
+                            <Megaphone size={16} />
+                            トップに公開
+                          </Button>
+                        )}
+                      </>
+                    )}
+                    <Button
+                      size={deleting ? "sm" : "icon"}
+                      variant="ghost"
+                      className="row-delete"
+                      aria-label={row.name + (deleting ? "の削除を再試行" : "を削除")}
+                      title="削除"
+                      onClick={() => action("delete")}
+                    >
+                      <Trash2 size={18} />
+                      {deleting && "削除を再試行"}
+                    </Button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {nextCursor && (
+        <div className="load-more">
+          <Button variant="secondary" onClick={() => refresh(nextCursor)} disabled={loading}>
+            {loading ? "読み込み中…" : "過去のセッションをさらに表示"}
+          </Button>
+        </div>
+      )}
+
+      {dialog?.kind === "create" && <SessionForm onClose={close} onDone={done} />}
+      {dialog?.kind === "codes" && (
+        <InvitationDialog
+          session={dialog.row}
+          onClose={close}
+          onRotated={() => done("参加コードを再発行しました。新しいコードを確認してください。")}
+        />
+      )}
+      {dialog?.kind === "action" && (
+        <ActionDialog
+          {...operations[dialog.action]}
+          onClose={close}
+          danger={dialog.action === "delete"}
+          action={() =>
+            api(
+              "/sessions/" +
+                dialog.row.id +
+                (dialog.action === "delete" ? "" : "/" + dialog.action),
+              {
+                method: dialog.action === "delete" ? "DELETE" : "POST",
+              },
+            )
+          }
+          onDone={() =>
+            done(
+              dialog.action === "open" && dialog.row.kind === "public"
+                ? "公開待ちです。「トップに公開」で参加者に表示できます。"
+                : operations[dialog.action].message,
+            )
+          }
+        >
+          <h3 className="subject">{dialog.row.name}</h3>
+          {dialog.action === "open" && (
+            <p>
+              {dialog.row.kind === "public"
+                ? "開始後に「トップに公開」を押すと、誰でも公開ワークに参加できます。"
+                : "参加コードを知っている人が参加・回答できるようになります。"}
             </p>
-            <Button type="submit" disabled={busy || !catalogs.length}>
-              セッションを作成
-            </Button>
-          </div>
-        </form>
-      </Card>
-      {!sessions.length && <p>セッションはまだありません。</p>}
-      {sessions.map((s) => (
-        <Card key={s.id}>
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <h3 className="text-xl font-bold">{s.name}</h3>
-              <p className="text-sm text-muted-foreground">
-                {s.kind === "public"
-                  ? "公開"
-                  : s.kind === "lesson"
-                    ? "授業"
-                    : "コード式"}{" "}
-                ·{" "}
-                {s.status === "open"
-                  ? "受付中"
-                  : s.status === "deleting"
-                    ? "削除中（再試行できます）"
-                    : "受付終了"}
-                {activeId === s.id ? " · トップページに公開中" : ""}
-              </p>
-              <p className="text-sm mt-2">
-                {s.catalog.name} v{s.catalog.version}
-              </p>
-              {s.accessCode && (
-                <p className="mt-2 font-mono break-all">
-                  参加コード: {s.accessCode}
-                </p>
-              )}
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="secondary"
-                disabled={busy || s.status === "deleting" || !!s.legacySource}
-                onClick={() =>
-                  void action(
-                    `/sessions/${s.id}/${s.status === "open" ? "closed" : "open"}`,
-                  )
-                }
-              >
-                {s.legacySource
-                  ? "移行済み履歴"
-                  : s.status === "open"
-                    ? "受付を終了"
-                    : "受付を開始"}
-              </Button>
-              {s.kind === "public" && (
-                <Button
-                  disabled={busy || s.status !== "open" || activeId === s.id}
-                  onClick={() => void action(`/sessions/${s.id}/publish`)}
-                >
-                  トップに公開
-                </Button>
-              )}
-              <Button
-                variant="secondary"
-                disabled={s.status === "deleting"}
-                onClick={() => onResults(s.id)}
-              >
-                集計結果
-              </Button>
-              {s.kind === "lesson" && (
-                <Button
-                  variant="secondary"
-                  onClick={() => void showTeams(s.id)}
-                >
-                  チームコード
-                </Button>
-              )}
-              <Button
-                variant="destructive"
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    confirm(
-                      "セッションと回答をすべて削除します。続行しますか？",
-                    )
-                  )
-                    void action(`/sessions/${s.id}`, "DELETE");
-                }}
-              >
-                削除
-              </Button>
-            </div>
-          </div>
-          {expanded === s.id && (
-            <div className="grid gap-2 mt-4 sm:grid-cols-2">
-              {teams[s.id] ? (
-                teams[s.id].map((team) => (
-                  <p
-                    key={team.id}
-                    className="font-mono rounded bg-secondary p-3 break-all"
-                  >
-                    チーム{team.teamNumber}: {team.accessCode}
-                  </p>
-                ))
-              ) : (
-                <p role="status">コードを読み込み中...</p>
-              )}
-            </div>
           )}
-        </Card>
-      ))}
+          {dialog.action === "closed" && (
+            <p>新しい参加や回答はできなくなります。集計は残り、あとから受付を再開できます。</p>
+          )}
+          {dialog.action === "publish" && (
+            <p>
+              誰でもトップページから参加できます。
+              {activeSessionId && (
+                <>
+                  現在公開中の{current ? "「" + current.name + "」" : "ワーク"}
+                  への回答はできなくなります。
+                </>
+              )}
+            </p>
+          )}
+          {dialog.action === "delete" && (
+            <p>参加コード、回答、集計結果をすべて削除します。この操作は元に戻せません。</p>
+          )}
+        </ActionDialog>
+      )}
     </section>
   );
 }

@@ -1,61 +1,103 @@
-# 設計・検証
+# 開発とテスト
+
+## 環境
+
+Node.js 24.12以降の24系または26系、npm 11.10以上を使用します。Firebase CLI 16のエミュレーターにはJava 25以上が必要です。CIはJava 25です。Node.jsのバージョンを切り替えた場合は `npm ci --ignore-scripts` をやり直してください。
+
+```sh
+npm run verify:lock
+npm ci --ignore-scripts
+npm run dev:local
+```
+
+`dev:local` は `demo-wakabo` のAuthとFirestore、教材・セッション、開発サーバーをまとめて起動します。ホストはすべて `127.0.0.1` です。ブラウザーでは [ローカルの公開ワーク](http://127.0.0.1:3000/) を開きます。テストアカウントは [README](../README.md) にあります。ターミナルでCtrl+Cを押すと終了します。
+
+| ポート | 用途 |
+| --- | --- |
+| 3000 | Next.js |
+| 3100 | Playwrightが起動する独立した本番ビルド |
+| 8180 | Firestoreエミュレーター |
+| 9099 | Authエミュレーター |
+
+`npm run dev` は通常の環境設定を使います。設定が空なら練習モードです。開発と本番ビルドは過去のWindowsでの起動問題を考慮しWebpackを使用します。Turbopackは `npm run dev:turbo` で試せます。実プロジェクトに向けた操作は [運用手順](FIREBASE_GUIDE.md) を確認してください。
+
+## 実装の構成
 
 | 場所 | 責務 |
 | --- | --- |
-| `src/domain/` | Zod契約、選択範囲、集計差分、CSV |
-| `src/server/http.ts` | IDトークン・失効・管理者・origin・JSON上限・レート制限 |
-| `src/server/service.ts` | DBパス、教材・セッション操作、参加資格、回答と集計 |
-| `src/server/firebase-admin.ts` | サーバー専用Firebase初期化 |
-| `src/lib/firebase.ts` | ブラウザのAuthのみ。Firestore/Functionsを読み込まない |
-| `src/lib/api.ts` | 認証準備を待ってBearerトークンを付けるHTTPクライアント |
-| `src/modules/` | 参加・管理UI。DBへ直接アクセスしない |
-| `scripts/` | 明示プロジェクト指定の運用・移行・エミュレーターseed |
+| `src/app/` | App Router、ルートレイアウト、練習・参加・集計の切り替え、管理者の入口、エラー表示 |
+| `src/proxy.ts` と `next.config.ts` | リクエストごとのCSP、共通ヘッダー、画像キャッシュ |
+| `src/components/` | 共通ヘッダー、テーマ、ダイアログ、入力・通知、イラスト |
+| `src/modules/participant/` | 絞り込み、選択、バッグ、確認、再送、練習リスト |
+| `src/modules/admin/` | 教材編集、セッション、招待、参加者と共通の集計表示 |
+| `src/domain/` | Zod契約、教材、検索、集計差分、CSV |
+| `src/lib/` | ブラウザー用Firebase Auth、管理者の状態、Bearer認証付きHTTPクライアント |
+| `src/server/` | Firebase Admin SDK、環境検査、API認証・認可、Firestore処理、移行、メンテナンス |
+| `scripts/` | ローカル起動、依存・ビルド検証、運用権限と移行 |
 
-パスは `artifacts/{projectId}/public/data` 配下です。旧来の `public` という文字列は公開権限を意味しません。
+教材は作成時点の名前・ID・説明・順序・カテゴリーをセッションに複製します。管理一覧は作成日時と文書IDの降順で最大30件ずつ読み込みます。名前検索と状態フィルターの対象は表示用に取得済みの範囲です。古いデータは「さらに表示」で読み込んでください。コード、教材の品目一覧は必要なときだけ取得します。
 
-| コレクション | 内容 |
+### データ
+
+Firestoreの基点は `artifacts/{projectId}/public/data` です。すべてのクライアントからの直接アクセスはルールで拒否します。
+
+| 基点からのパス | 内容 |
 | --- | --- |
-| `v2Catalogs` / `versions` | 教材とバージョン履歴 |
-| `v2Sessions` | セッション、固定教材、受付状態、開催回 |
-| `v2Sessions/{id}/teams` | チーム番号・コード。管理者のみが取得 |
-| `v2Sessions/{id}/members` | UID・チームに対応する参加資格 |
-| `v2Sessions/{id}/answers` | 検証済み生回答 |
-| `v2Sessions/{id}/receipts` | UID・チーム・開催回・回答IDごとの受領記録 |
-| `v2Sessions/{id}/aggregates/current` | 回答数/提出チーム数、品目ID別選択数 |
-| `v2Invites` | 参加コードのSHA-256による索引 |
-| `v2Settings/public` | 公開セッションID |
-| `v2RateLimits` / `v2Audit` | 共有レート制限・管理操作履歴 |
+| `v2Catalogs/{id}` と `versions/{version}` | 最新の教材と変更履歴。更新時に元の版を照合 |
+| `v2Sessions/{id}` | 固定教材、受付状態、コードの世代、チーム数 |
+| `v2Sessions/{id}/teams` | 授業のチーム番号とコード |
+| `v2Sessions/{id}/members` | UIDおよびチームに対応する参加資格と世代 |
+| `v2Sessions/{id}/answers` | 提出内容。参加者UIDを保存せず、授業ではチームごとに更新 |
+| `v2Sessions/{id}/receipts` | UID・チーム・世代・回答IDで照合する受領記録。内容のハッシュ値と提出日時 |
+| `v2Sessions/{id}/aggregates/current` | 回答数または提出チーム数と品目ごとの選択数 |
+| `v2Invites` | 16桁コードのSHA-256による索引 |
+| `v2Settings/public` | 現在トップに公開しているセッションID |
+| `v2RateLimits` と `v2Audit` | 回数制限と管理操作履歴 |
 
-参加者APIは固定教材・自分のチーム情報・集計だけを返します。別タブで別チームに参加しても、回答payloadのチーム・開催回と参加資格を照合して保存します。
+提出は参加資格、受付状態、選択、受領記録を照合します。授業の場合だけ前の回答を読み、同じトランザクションで回答と受領記録を書き、品目ごとの増減と新規件数を `FieldValue.increment` で反映します。集計が存在しない場合は全体が失敗します。再送確認ができた場合は締め切り後でも同じ内容の受領を返します。旧形式の品目配列による受領記録も照合します。コード再発行後は新たな参加資格が必要です。
 
-## 自動検証
+### 表示とアクセシビリティ
+
+- 画面全体の配色・余白・フォーカス・印刷は `src/app/globals.css`、各画面のスタイルはモジュール内のCSSにあります。端末のモーション軽減設定にも対応します。
+- 画像は `public/art` にあるローカルのWebPです。品目の絵は216pxと `small/` の108pxを使い分けます。新しく追加する場合は両サイズを用意し、`src/domain/catalog.ts` とテストを更新します。旧版の線画キーと区別するため、明示したイラストには `art-`、線画には `line-` を付けます。
+- 見出しはM PLUS Rounded 1cの900ウェイトをローカル配信します。使用文字をサブセット化しています。収録外の文字や動的な名前にはシステムフォントを使います。[SIL Open Font License](../public/OFL-MPLUS.txt) を同梱しています。
+- `<dialog>` のEsc、フォーカス復帰、確認画面、件数の読み上げ、最低幅320pxでの操作、文字の拡大、ダークモード、長い品目名を変更時に確認します。
+
+### 見出しのフォントを更新するとき
+
+同梱したフォントは `@fontsource/m-plus-rounded-1c@5.3.1` の `files/m-plus-rounded-1c-japanese-900-normal.woff2` をFontTools 4.61.1で加工したものです。通常のビルドには加工ツールも外部フォントへの通信も必要ありません。見出しや基本セットの名称を変える場合は、元のファイルを用意し、次のように使用文字を集めて再生成します。例はBash、ripgrep、WOFF2対応のFontToolsを使います。
 
 ```sh
-npm ci
-npm run lint
-npm run typecheck
-npm test
-npm run test:emulator
-npm run build
+source_font=/path/to/m-plus-rounded-1c-japanese-900-normal.woff2
+characters=$(mktemp)
+{
+  node --input-type=module -e 'import { basicItems } from "./src/domain/catalog.ts"; console.log(basicItems.map(i => i.name).join(""), "0123456789! 何を持っていく？");'
+  rg --no-filename -g '*.tsx' '<Title|title=|title:|防災もちだしバッグ|マイバッグ' src
+} > "$characters"
+pyftsubset "$source_font" --text-file="$characters" --flavor=woff2 --output-file=src/app/rounded.woff2
+```
+
+複数行に分けた見出しや、別のファイルから組み立てた文言は、抽出した文字に不足がないか確認してください。管理者が任意に付けた品目名には代替フォントも使われます。
+
+## 検証手順
+
+```sh
+npm run check
 npm audit --omit=dev
+npm exec --offline -- playwright install chromium firefox webkit
+E2E_ALL_BROWSERS=true npm run test:e2e
 ```
 
-単体テストは入力・CSV式注入・履歴変換を検証します。実Firestore/Authエミュレーターで、直接アクセス全拒否、偽トークン・一般アカウント拒否、管理者操作、チーム境界、再送・同時提出・削除・移行を検証します。エミュレーター未設定時には実Firebaseへ接続せず失敗します。
+3ブラウザーの例はPOSIXシェル用です。PowerShellでは先に `$env:E2E_ALL_BROWSERS="true"` を設定します。Linux環境でブラウザーの共有ライブラリが不足する場合は、管理できる環境で `npm exec --offline -- playwright install --with-deps chromium firefox webkit` を使用してください。`--offline` はnpmによるCLIの追加取得を防ぎます。ブラウザー本体の取得にはネットワークが必要です。
 
-`.github/workflows/verify.yml` がmain/PRで同じ検証を行います。ActionsはSHAに固定し、CIへ本番鍵を渡しません。開発ツールだけに残る監査警告と本番依存を分けて扱います。
+| コマンド | 確認すること |
+| --- | --- |
+| `npm run verify:lock` | 直接依存の固定、配布URL、SHA-512、インストール時スクリプトの扱い |
+| `npm run typecheck` と `npm run lint` | TypeScriptと型情報付きOxlint。警告も失敗 |
+| `npm test` | ロックファイル、入力、CSV、集計、日本語検索、イラスト、移行、環境・IAM・機密ファイル |
+| `npm run test:emulator` | AuthとFirestore、ルール、認可、競合、50チームの同時提出、再発行・削除・移行 |
+| `npm run build` | 環境検査、CommonJSの互換性、静的解析、Next.js本番ビルド |
+| `npm run test:e2e` | エミュレーターと本番ビルド上で主要導線、通信失敗、キーボード、表示幅、axe、CSPを検査。既定はChromium |
+| `npm audit` と `npm audit signatures` | 開発依存を含む既知の脆弱性と、レジストリ署名・取得できる証明情報 |
 
-## UI検証用データ
-
-Firebase Admin 14の `jwks-rsa` がESM専用joseをCommonJSから読み込み、Vercelの実行時に500となる互換性問題があります（[上流の報告](https://github.com/firebase/firebase-admin-node/issues/3181)）。`jwks-rsa` 配下だけを同じJWK APIを持つjose 5系に固定し、署名・失効検証はAdmin SDKに任せます。`npm run test:runtime` はESMのrequireを無効にしたNodeでもAuth/Firestoreを読み込めることを検証し、ビルド前にも実行します。上流で修正された際にこの限定overrideを再評価してください。
-
-Vercel FunctionsはFirestoreと同じ東京の `hnd1` に固定しています。
-
-```sh
-npx -y firebase-tools@latest emulators:start --project demo-wakabo --only auth,firestore
-# 別ターミナルで FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 と FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 を設定
-npx tsx scripts/seed-emulator.mts
-```
-
-Next側の `FIREBASE_PROJECT_ID` と `NEXT_PUBLIC_FIREBASE_PROJECT_ID` は `demo-wakabo`、`NEXT_PUBLIC_USE_EMULATORS=true` とダミーWeb設定を使います。seedの `qa-admin@example.test` のパスワードは `local-only-test-password` で、ローカル専用です。
-
-初回認証、公開/コード/チーム参加、連続回答、チーム再提出、閉鎖・再試行、教材編集、CSV、キーボード、モーダルのEscape/フォーカス復帰、スマートフォン幅、ダークモード、コンソールを確認します。実機Safariと大規模負荷試験は別途必要です。
+直接の `test:integration` は、既に指定のエミュレーターが起動している場合に限ります。各テストでエミュレーターのデータを消去するため、開発用のセッションと共有しないでください。CIは [verify.yml](../.github/workflows/verify.yml) でNode.js 24・26の両方を検証し、26系では3ブラウザーで実行します。ビルドやテストから本番へ配信する処理はありません。

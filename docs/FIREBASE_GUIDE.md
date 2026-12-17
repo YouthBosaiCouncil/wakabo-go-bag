@@ -1,70 +1,94 @@
-# Firebase・本番運用
+# Firebaseと運用
 
-## 設定
+## 環境の分離
 
-Firebaseは既存の `emergency-go-bag`、Standard / Native mode、`asia-northeast1` を使用します。ローカル検証は別の `demo-wakabo` とエミュレーターを使います。
+通常の開発は [ローカル起動](../README.md) で行います。`.firebaserc` の既定プロジェクトは `demo-wakabo` です。エミュレーターでは署名の扱いが本番と異なるため、外部へ公開しないでください。ローカル専用の起動スクリプトはAuthとFirestoreの組み合わせ、IP、ポート、プロジェクトIDを確認し、実プロジェクトの認証情報を引き継ぎません。
 
-Authenticationでは匿名認証とメール・パスワードを使用します。実際のVercel配信ドメインを承認済みドメインへ登録してください。
+実環境ではFirebase Authenticationの匿名認証とメール・パスワード認証を有効にし、利用するドメインを確認します。FirestoreはNative modeの既定データベースを使用します。既存の東京リージョン構成に合わせ、Vercel Functionsは `hnd1` です。検証環境は本番と別のプロジェクト、ユーザー、サービスアカウントを使用してください。外部PRのプレビューに本番の鍵を渡さないでください。
 
-| 変数 | 用途 |
+### 環境変数
+
+[.env.example](../.env.example) が設定例です。Web設定はビルド時にクライアントへ埋め込まれるため、変更後はビルドし直します。秘密情報はホストの保護された環境設定に保存します。
+
+| 変数 | 設定内容 |
 | --- | --- |
-| `NEXT_PUBLIC_FIREBASE_API_KEY` | Web APIキー |
-| `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` | Authドメイン |
-| `NEXT_PUBLIC_FIREBASE_PROJECT_ID` | クライアントのプロジェクトID |
+| `NEXT_PUBLIC_FIREBASE_API_KEY` | Firebase WebアプリのAPIキー |
+| `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` | Webアプリの認証ドメイン |
+| `NEXT_PUBLIC_FIREBASE_PROJECT_ID` | WebアプリのプロジェクトID |
 | `NEXT_PUBLIC_FIREBASE_APP_ID` | WebアプリID |
-| `FIREBASE_PROJECT_ID` | サーバーの同一プロジェクトID |
-| `FIREBASE_SERVICE_ACCOUNT_JSON` | サーバー専用アカウントのJSON。Secret変数として保存 |
-| `CRON_SECRET` | 32文字以上のランダム値。定期削除APIのBearer認証用Secret |
+| `FIREBASE_PROJECT_ID` | Web側と同じプロジェクトID |
+| `FIREBASE_SERVICE_ACCOUNT_JSON` | サーバー専用のサービスアカウントJSON。Vercelでは必須 |
+| `CRON_SECRET` | 本番の定期削除用。空白を含まない32〜256文字のランダムなASCII文字列 |
+| `NEXT_PUBLIC_USE_EMULATORS` | 配信先では未設定または `false` |
 
-サーバー用IAM権限は `roles/datastore.user` と `roles/firebaseauth.viewer` に限定します。秘密鍵はGit、チャット、NEXT_PUBLIC変数に入れません。本番ビルドは必須設定、プロジェクトの一致、エミュレーター無効を検査します。
+- Vercelのビルドは必須のWeb設定、プロジェクトの一致、サービスアカウントの種別・メール・秘密鍵、エミュレーター設定を検査します。本番では `CRON_SECRET` も必要です。秘密情報を `NEXT_PUBLIC_*` に置かないでください。Next.jsが `.env*` を読み込んだ後にも公開設定を検査します。任意の値が秘密かどうかをすべて判別できるわけではないので、Web設定の値も確認してください。
+- `FIRESTORE_EMULATOR_HOST`、`FIREBASE_AUTH_EMULATOR_HOST`、`ALLOW_LOCAL_EMULATORS` を配信先に設定しないでください。ローカルでも実プロジェクトとエミュレーターは同時に使用しません。
+- Web APIキーはブラウザーに届く識別情報です。Google Cloudで対象APIと許可するWebサイトを確認し、利用量を監視してください。履歴に記録されたキーも対象です。リファラーは `strict-origin` でパスやクエリーを含めずに送ります。サイト制限はオリジン単位で設定し、認証・トークン更新を別環境で試験してください。漏えい・不正使用が疑われる場合は権限を見直し、必要に応じてキーをローテーションします。
+- サーバーの権限は `roles/datastore.user` と `roles/firebaseauth.viewer` に限定します。管理者登録用の権限を実行用アカウントに付けないでください。Vercel以外では、JSONの代わりに信頼できるファイルを指定した `GOOGLE_APPLICATION_CREDENTIALS` を使用することもできます。両方の指定や暗黙の端末ログイン、TLS検証を無効化した接続は認めません。ビルド時と起動時のWeb設定が異なる場合は、接続する前に設定をそろえてビルドし直してください。
 
-## 管理者
+## 運用者の作業
 
-既存の管理者用アカウントを明示して登録します。匿名・一般・テストアカウントへ自動付与しません。
-
-```sh
-npx -y firebase-tools@latest login
-node scripts/operator.mjs users --project=emergency-go-bag
-node scripts/operator.mjs grant-admin --project=emergency-go-bag --uid=ADMIN_UID --apply
-```
-
-登録時に既存トークンを失効させるため、管理者は再ログインします。解除時は信頼できるAdmin SDK環境で `admin` クレームを削除して `revokeRefreshTokens(uid)` を呼びます。APIは失効も検証します。運用ツールは動作確認したFirebase CLI 15.34.1の認証をメモリー内で使用します。
-
-## 既存データ移行
+以下は管理権限のある端末で必要なときだけ行います。例の `PROJECT_ID` と `USER_UID` は確認済みの値に置き換えます。シェルの履歴に秘密鍵やトークンを入力しないでください。
 
 ```sh
-npx tsx scripts/migrate.mts --project=emergency-go-bag
-npx tsx scripts/migrate.mts --project=emergency-go-bag --apply
+npm run verify:lock
+npm ci --ignore-scripts
+npm exec --offline -- firebase login
+node scripts/operator.mjs inspect --project=PROJECT_ID
+node scripts/operator.mjs policy-check --project=PROJECT_ID
+node scripts/operator.mjs users --project=PROJECT_ID
 ```
 
-最初のコマンドは読み取りだけです。全計画の検証後に適用し、原本の `itemLists`、`PublicSessions`、`trainingSessions` は削除しません。使用中・未使用の教材を `v2Catalogs` へ、セッションを参照専用履歴として `v2Sessions` へコピーします。完了分は同じIDでスキップし、途中失敗も再実行できます。
+運用ツールは固定版Firebase CLIにログインしたアカウントの認証を使用します。複数アカウントがある場合は既定のアカウントと対象プロジェクトを確認してください。`users` は匿名ユーザーとメールアドレスを既定で表示しません。本人確認に必要な場合だけ非公開の端末で `--show-emails` を追加します。
 
-旧回答にだけ残る品目名は履歴の教材に補完します。編集前の教材自体は復元できないため、現在の教材と旧回答からの再構成です。不正な型や上限超過の回答は黙って捨てず、適用前に停止します。旧4桁コードは継承せず、開催分ごとに新セッションと新しい16桁コードを作成します。履歴のリセット・再受付は行いません。
-
-移行ツールはADC (`GOOGLE_APPLICATION_CREDENTIALS`) または `.private/emergency-go-bag-runtime.json` を使用します。適用直前の原本JSONバックアップもGit除外した `.private/` に保存します。このフォルダーは機密としてアクセスを制限し、必要なバックアップを安全な保管先に移してください。
-
-現在公開中のセッションを継続する初回移行では、dry-runと適用の両方に `--continue-public` を付けます。旧 `isActive: true` が1件だけであることを確認し、そのセッションの回答・集計を引き継いで受付と公開先を設定します。2件以上なら変更せず停止します。再実行しても移行済み回答や管理者が変更した公開先を上書きしません。
-
-## リリース順序
-
-1. Lint・型・単体・エミュレーター・ビルド・本番依存監査を通す。
-2. 団体の既存Vercelプロジェクトにサーバー設定を入れ、管理者クレームを確認する。
-3. Firestoreルールを全拒否へ変更して旧クライアント書き込みを止める。この時点から旧UIのデータ接続は止まるため、授業・イベント中を避ける。
-4. 原本を残して移行し、教材・セッション・回答・集計の件数を照合する。
-5. 検証済みmainを配信し、作成→受付→参加→提出→集計を実環境で確認する。
+### 管理者の付与と解除
 
 ```sh
-npx -y firebase-tools@latest deploy --only firestore:rules,firestore:indexes --project emergency-go-bag
+node scripts/operator.mjs grant-admin --project=PROJECT_ID --uid=USER_UID --apply
+node scripts/operator.mjs revoke-admin --project=PROJECT_ID --uid=USER_UID --apply
 ```
 
-全拒否ルールはAdmin SDKのIAMを制限しません。API認可テストも必須です。切り戻し時も、旧包括許可を復活させず、安全なサーバー版または受付停止の状態を使います。
+実行するのは目的に合う方だけです。有効なメール・パスワードアカウントにだけ付与します。既存の他のクレームは維持します。変更時にリフレッシュトークンを失効させるため再ログインが必要です。失効に失敗した場合は状態を確認し、再実行してください。アカウントが侵害された可能性がある場合はユーザーを無効化し、セッションと権限も確認します。
 
-## 継続運用
+### 実行用サービスアカウント
 
-- セッションは受付終了状態で作成されます。「受付を開始」後、公開型は「トップに公開」を押します。公開対象は単一ポインターで原子的に切り替えます。
-- 削除は先に閉鎖し、回答・参加資格・受領記録・コードも削除します。失敗時は管理画面から再試行できます。
-- UIDごとのレート制限と、コード参加時のIP制限を使用します。既存SparkプロジェクトではFirestore TTLが課金必須のため、Vercel Cronが毎日18:00 UTC（日本時間3時台）に期限切れ記録を削除します。`CRON_SECRET` を検証し、1回最大8,000件・45秒を目安に処理します。更新中の記録を消さないようトランザクションで期限を再検証します。ログの `hasMore: true` が継続する場合は件数と無料枠を確認して手動実行・上限を調整してください。
-- `v2Audit` とAPIのrequest IDで管理操作・障害を追跡します。機密情報はログへ出しません。
-- バックアップ/PITR、IAM・鍵、認証アカウント、Vercel利用量・エラーを定期確認してください。PITRの保持・料金方針は運用側で決めます。
-- 集計1文書のトランザクションは授業・ワークショップ規模向けです。大規模同時イベントへ拡大する前に負荷試験し、必要ならシャード集計へ変更します。
-- WindowsでCLIの証明書エラーが出る場合は `NODE_USE_SYSTEM_CA=1` で信頼済みシステム証明書を使います。TLS検証は無効化しません。
+新しく設定する場合のみ `node scripts/operator.mjs provision --project=PROJECT_ID --apply` を使用できます。`wakabo-runtime` に必要な2ロールを追加します。IAMポリシーの世代と他の主体の条件を保持します。このアカウントに条件付きロールや上記以外のロールがプロジェクトから直接付与されている場合、無条件の権限を追加したり鍵を発行したりせずに停止します。該当する場合は組織の管理者が付与内容を確認してください。変更後に `policy-check` で直接付与分を再確認し、組織・フォルダーから継承される権限も別途確認してください。
+
+鍵の発行は明示的に `--create-key` を付けた場合だけです。組織の鍵管理方針を確認し、長期鍵の発行は必要最小限にします。保存先は `.private/PROJECT_ID-runtime.json` です。既存ファイルは上書きしません。`node scripts/operator.mjs check-runtime --project=PROJECT_ID` でその鍵によるFirestoreの件数取得を確認できます。鍵作成リクエストの結果が不明なときは再試行前にIAMの鍵一覧を確認し、不要な鍵を失効してください。
+
+`.private/` の所有者と権限を確認します。POSIX環境ではディレクトリを0700、ファイルを0600にします。Windowsでは所有者以外から読み取れないACLを運用側で設定してください。鍵やバックアップをGit、チャット、ログ、配信ファイルに含めないでください。
+
+## 旧データの移行が必要な場合
+
+既にv2を利用している環境で、UIや依存関係の更新のために移行処理を実行する必要はありません。
+
+1. 作業時間を確保し、復元方法の分かるバックアップを別に用意します。移行中は旧クライアントと他の管理操作による書き込みを止め、複数の運用者が並行して移行しないようにします。
+2. 信頼できる `GOOGLE_APPLICATION_CREDENTIALS` または `.private/PROJECT_ID-runtime.json` を用意し、まず読み取りだけで計画と警告を確認します。
+
+```sh
+npm exec --offline -- tsx scripts/migrate.mts --project=PROJECT_ID
+```
+
+3. 内容と件数が想定どおりなら、同じ指定に `--apply` を付けて実行します。
+4. 使用中・未使用の教材、セッション、提出数、品目別集計を照合します。原本の `itemLists`、`PublicSessions`、`trainingSessions` は削除しません。
+
+適用前に `.private/` に対象原本のJSONを保存します。これは運用者向けの機密資料です。Firestore全体の復旧には別途バックアップが必要です。移行済みの文書は同じIDでスキップします。移行途中で止まった場合は原本・対象の状態を確認してから再実行します。旧版で取り込んだ互換性のない教材IDが見つかった場合は手動で照合してください。
+
+旧回答だけに残る品目名は履歴の教材に補完します。履歴は現在の教材と旧回答から再構成するため、当時の教材を完全には復元できません。原則として履歴は参照専用です。旧4桁コードは使用せず、新しい開催分には新規セッションを作成します。
+
+初回移行で旧公開ワークを継続する場合は、計画確認と適用の両方に `--continue-public` を付けます。旧 `isActive` が真の公開セッションが1件で、既存のv2公開先がないことを確認します。継続の予定件数が1件になっていることを確認してから適用します。
+
+## 配信前後のチェック
+
+1. [開発とテスト](DEVELOPMENT.md) の検証を完了し、環境ごとの設定と管理者を確認します。
+2. Firestoreルールとインデックスの差分を確認します。コレクショングループのインデックス変更は旧データや他のサービスにも影響し得ます。実環境への変更は承認されたリリースの一環として、対象を明示して行います。
+3. 旧クライアントが残っている場合は書き込み停止の影響を確認し、必要な場合だけ移行します。
+4. 配信後は匿名参加、管理者ログイン、受付、コード、チーム再提出、集計、権限剥奪、定期処理を確認します。問題があれば受付を止め、データとの互換性を確認した版に切り戻します。直接アクセスを拒否するルールは維持します。
+
+## 監視と保持
+
+`vercel.json` のCronは毎日18時UTC（日本時間翌日3時台）に `GET /api/maintenance` を実行します。Bearer認証で `CRON_SECRET` を検査し、期限切れの回数制限レコードだけを削除します。各実行で最大8,000件、45秒を目安に処理し、削除直前に期限を再確認します。Firestore TTLは使用していません。`hasMore` が続く場合は残件数、実行時間、料金・クォータを確認してください。
+
+2026年12月の変更以降、新しい回答には参加者のUIDを書き込まず、受領記録は選択内容のハッシュ値と提出日時だけを保存します。従来の回答と受領記録にはUIDや選んだ品目が残る場合があります。この変更で過去の記録は一括更新されません。旧形式の再送は新しい版で照合できます。切り戻し先の旧版は新形式の再送を受理できないため、受付を止めて送信中の回答を確認し、互換性のある版を使ってください。
+
+回数制限以外の回答、参加資格、管理操作履歴はこの定期処理では消えません。保持期間と削除担当を決め、不要なセッションを管理画面から削除してください。操作履歴、バックアップ、Firebase Authの匿名ユーザー、ダウンロードしたCSVも別に管理します。障害時はリクエストIDと集計されたエラー情報を使用し、トークンや生回答を共有しないでください。

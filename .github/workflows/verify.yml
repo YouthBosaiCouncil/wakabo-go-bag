@@ -1,36 +1,64 @@
 name: Verify
+
 on:
   push:
     branches: [main]
   pull_request:
+
 permissions:
   contents: read
+
 concurrency:
   group: verify-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [24, 26]
     env:
-      NEXT_PUBLIC_FIREBASE_API_KEY: demo-key
-      NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: demo-wakabo.firebaseapp.com
-      NEXT_PUBLIC_FIREBASE_PROJECT_ID: demo-wakabo
-      NEXT_PUBLIC_FIREBASE_APP_ID: demo-app
+      NEXT_TELEMETRY_DISABLED: "1"
+      FIREBASE_CLI_DISABLE_USAGE: "true"
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: '24'
-          cache: npm
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+          persist-credentials: false
+      - name: Check the source tree for secrets
+        if: matrix.node == 24
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$archive" | sha256sum --check -
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir --redact=100 --no-banner .
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
-          java-version: '21'
-      - run: npm ci
-      - run: npm run lint
+          java-version: "25"
+      - run: node scripts/verify-lock.mjs
+      - run: npm ci --ignore-scripts
+      - run: npm audit
+      - run: npm audit signatures
       - run: npm run typecheck
       - run: npm test
       - run: npm run test:emulator
-      - run: npm run build
-      - run: npm audit --omit=dev --audit-level=moderate
+      - if: matrix.node == 24
+        run: npm run build
+      - if: matrix.node == 26
+        run: node_modules/.bin/playwright install --with-deps chromium firefox webkit
+      - if: matrix.node == 26
+        run: npm run test:e2e
+        env:
+          E2E_ALL_BROWSERS: "true"

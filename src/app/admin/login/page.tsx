@@ -1,121 +1,108 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { clientAuth } from "../../../lib/firebase";
 import { signInWithEmailAndPassword, signOut } from "firebase/auth";
-import { Card, Button } from "../../../components/ui";
-import { LogIn, Mail, Lock } from "lucide-react";
-import "../../../app/globals.css";
+import { ArrowRight, Eye, EyeOff } from "lucide-react";
+import AppShell, { EntryPanel } from "@/components/AppShell";
+import { Button, Problem, Title, useHydrated } from "@/components/ui";
+import { clientAuth } from "@/lib/firebase";
 
 export default function AdminLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const hydrated = useHydrated();
+  const password = useRef<HTMLInputElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  async function login(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const form = new FormData(event.currentTarget);
+    const email = form.get("email");
+    const secret = form.get("password");
+    if (typeof email !== "string" || typeof secret !== "string") return;
+    setBusy(true);
     setError("");
-    setIsLoading(true);
     try {
-      const credential = await signInWithEmailAndPassword(
-        clientAuth(),
-        email,
-        password,
-      );
-      const token = await credential.user.getIdTokenResult(true);
-      if (token.claims.admin !== true) {
-        await signOut(clientAuth());
+      const auth = clientAuth();
+      const { user } = await signInWithEmailAndPassword(auth, email.trim(), secret);
+      if ((await user.getIdTokenResult()).claims.admin !== true) {
+        await signOut(auth);
         setError("このアカウントには管理者権限がありません。");
+      } else {
+        router.replace("/admin");
         return;
       }
-      router.replace("/admin");
-    } catch (err: unknown) {
-      const code = (err as { code?: string }).code;
-      if (
-        code === "auth/invalid-credential" ||
-        code === "auth/wrong-password" ||
-        code === "auth/user-not-found"
-      ) {
-        setError("メールアドレスまたはパスワードが正しくありません。");
-      } else if (code === "auth/invalid-email") {
-        setError("メールアドレスの形式が正しくありません。");
-      } else if (code === "auth/too-many-requests") {
-        setError(
-          "ログイン試行が多すぎます。しばらくしてから再試行してください。",
-        );
-      } else {
-        setError("ログインに失敗しました。もう一度お試しください。");
-      }
+    } catch (e) {
+      const code = (e as { code?: string })?.code;
+      setError(
+        code === "auth/too-many-requests"
+          ? "しばらく待ってから、もう一度お試しください。"
+          : code === "auth/network-request-failed"
+            ? "通信できませんでした。接続を確認してください。"
+            : "ログインできませんでした。メールアドレスとパスワードを確認してください。",
+      );
     } finally {
-      setIsLoading(false);
+      if (password.current) password.current.value = "";
+      setVisible(false);
     }
-  };
+    setBusy(false);
+    password.current?.focus();
+  }
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex items-center justify-center p-4">
-      <Card className="w-full max-w-sm">
-        <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-foreground">管理者ログイン</h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            防災持ち出し袋作成支援ツール
-          </p>
-        </div>
-        <form onSubmit={handleLogin} className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="email"
-              className="text-sm font-medium text-foreground flex items-center gap-1.5"
-            >
-              <Mail size={14} /> メールアドレス
-            </label>
+    <AppShell>
+      <EntryPanel>
+        <Title>管理者ログイン</Title>
+        <p>ワークの進行と教材の管理ができます。</p>
+        <form method="post" className="form-stack" onSubmit={login}>
+          <div className="field">
+            <label htmlFor="admin-email">メールアドレス</label>
             <input
-              id="email"
+              id="admin-email"
+              name="email"
               type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="username"
+              spellCheck={false}
+              maxLength={254}
               required
-              autoComplete="email"
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              placeholder="admin@example.com"
+              readOnly={busy}
+              disabled={!hydrated}
             />
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="password"
-              className="text-sm font-medium text-foreground flex items-center gap-1.5"
-            >
-              <Lock size={14} /> パスワード
-            </label>
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              autoComplete="current-password"
-              className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-              placeholder="••••••••"
-            />
+          <div className="field">
+            <label htmlFor="admin-password">パスワード</label>
+            <div className="field-icon">
+              <input
+                id="admin-password"
+                name="password"
+                ref={password}
+                type={visible ? "text" : "password"}
+                spellCheck={false}
+                autoComplete="current-password"
+                required
+                readOnly={busy}
+                disabled={!hydrated}
+              />
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={busy}
+                aria-label={visible ? "パスワードを隠す" : "パスワードを表示"}
+                onClick={() => setVisible(!visible)}
+              >
+                {visible ? <EyeOff size={19} /> : <Eye size={19} />}
+              </Button>
+            </div>
           </div>
-          {error && (
-            <p className="text-destructive text-sm bg-destructive/10 px-3 py-2 rounded-md">
-              {error}
-            </p>
-          )}
-          <Button
-            type="submit"
-            disabled={!hydrated || isLoading}
-            className="w-full mt-1"
-          >
-            <LogIn className="mr-2 h-4 w-4" />
-            {isLoading ? "ログイン中..." : "ログイン"}
+          {error && <Problem>{error}</Problem>}
+          <Button type="submit" size="lg" disabled={!hydrated || busy}>
+            {busy ? "ログイン中…" : "ログイン"}
+            <ArrowRight size={20} />
           </Button>
         </form>
-      </Card>
-    </div>
+      </EntryPanel>
+    </AppShell>
   );
 }

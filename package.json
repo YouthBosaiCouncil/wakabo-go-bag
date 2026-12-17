@@ -2,59 +2,72 @@
   "name": "wakabo-go-bag",
   "version": "2.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
-    "dev": "next dev --webpack",
-    "dev:turbo": "next dev --turbopack",
-    "prebuild": "node scripts/check-production.mjs && npm run -s test:runtime && npm run -s lint",
-    "build": "next build --webpack",
+    "dev": "next dev --webpack --hostname 127.0.0.1",
+    "dev:turbo": "next dev --turbopack --hostname 127.0.0.1",
+    "build": "node scripts/check-production.mjs && npm run -s test:runtime && npm run -s lint && next build --webpack",
     "start": "next start",
-    "lint": "cross-env ESLINT_NO_PATCH=1 eslint .",
+    "lint": "oxlint --type-aware --deny-warnings .",
     "test:integration": "vitest run tests/integration.test.ts",
-    "test:runtime": "node --no-experimental-require-module -e \"require('firebase-admin/auth'); require('firebase-admin/firestore')\"",
-    "test:emulator": "firebase emulators:exec --project demo-wakabo --only auth,firestore \"npm run test:integration\"",
+    "test:runtime": "node --no-experimental-require-module scripts/check-runtime.mjs",
+    "test:emulator": "node scripts/local.mjs integration",
     "typecheck": "tsc --noEmit",
-    "check": "npm run lint && npm run typecheck && npm test && npm run build",
-    "test": "vitest run tests/domain.test.ts tests/legacy.test.ts"
+    "check": "npm run verify:lock && npm run typecheck && npm test && npm run test:emulator && npm run build && npm audit && npm audit signatures",
+    "test": "vitest run --exclude tests/integration.test.ts",
+    "test:e2e": "node scripts/local.mjs browser",
+    "seed": "tsx scripts/seed-emulator.mts",
+    "dev:local": "node scripts/local.mjs dev",
+    "verify:lock": "node scripts/verify-lock.mjs"
   },
   "dependencies": {
-    "clsx": "^2.1.1",
-    "firebase": "^13.1.0",
-    "firebase-admin": "^14.5.0",
-    "lucide-react": "^0.562.0",
-    "next": "^16.4.2",
-    "next-themes": "^0.4.6",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "server-only": "^0.0.1",
-    "tailwind-merge": "^3.4.0",
-    "zod": "^4.6.7"
+    "firebase": "13.5.1",
+    "firebase-admin": "14.7.0",
+    "lucide-react": "1.94.0",
+    "next": "16.5.3",
+    "next-themes": "0.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@firebase/rules-unit-testing": "^6.0.0",
-    "@playwright/test": "^1.64.1",
-    "@tailwindcss/postcss": "^4.1.18",
-    "@types/node": "^25.0.9",
-    "@types/react": "^19.3.0",
-    "@types/react-dom": "^19.3.0",
-    "@typescript-eslint/eslint-plugin": "^8.53.0",
-    "@typescript-eslint/parser": "^8.53.0",
-    "cross-env": "^10.1.0",
-    "eslint": "9.39.2",
-    "eslint-config-next": "^16.4.2",
-    "eslint-plugin-react-hooks": "^7.0.1",
-    "firebase-tools": "15.34.1",
-    "tailwindcss": "^4.1.18",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
-    "vitest": "^5.0.5"
+    "@axe-core/playwright": "4.14.1",
+    "@firebase/rules-unit-testing": "6.0.0",
+    "@playwright/test": "1.66.0",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "firebase-tools": "16.0.0",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
+    "tsx": "4.23.16",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^24.12.0 || ^26.0.0",
+    "npm": ">=11.10.0"
   },
   "overrides": {
-    "@grpc/grpc-js": "^1.14.6",
+    "faye-websocket": {
+      "websocket-driver": "0.8.3"
+    },
+    "archiver-utils": {
+      "glob": "14.0.9"
+    },
+    "exegesis": {
+      "glob": "14.0.9"
+    },
     "jwks-rsa": {
-      "jose": "^5.10.0"
+      "jose": "5.10.0"
     }
+  },
+  "allowScripts": {
+    "@firebase/util": false,
+    "esbuild": false,
+    "fsevents": false,
+    "protobufjs": false,
+    "re2": false
   }
 }

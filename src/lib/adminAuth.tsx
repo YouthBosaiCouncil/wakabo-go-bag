@@ -1,64 +1,64 @@
 "use client";
-import { createContext, useContext, useEffect, useState } from "react";
-import { onIdTokenChanged, signOut, type User } from "firebase/auth";
+import { useEffect, useState } from "react";
+import { onIdTokenChanged, signOut } from "firebase/auth";
+import { useRouter } from "next/navigation";
+import { api, messageFor } from "./api";
 import { clientAuth } from "./firebase";
-const Context = createContext<{
-  user: User | null;
-  loading: boolean;
-  error: string;
-  signOut: () => Promise<void>;
-}>({ user: null, loading: true, error: "", signOut: async () => {} });
-export function AdminAuthProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<{
-    user: User | null;
-    loading: boolean;
-    error: string;
-  }>({ user: null, loading: true, error: "" });
+
+export function useAdminAuth() {
+  const router = useRouter();
+  const [uid, setUid] = useState("");
+  const [error, setError] = useState("");
+
   useEffect(() => {
-    let active = true;
-    let sequence = 0;
-    try {
-      const unsubscribe = onIdTokenChanged(clientAuth(), async (user) => {
-        const current = ++sequence;
-        try {
-          const token =
-            user && !user.isAnonymous ? await user.getIdTokenResult() : null;
-          if (active && current === sequence)
-            setState({
-              user: token?.claims.admin === true ? user : null,
-              loading: false,
-              error:
-                user && !user.isAnonymous && token?.claims.admin !== true
-                  ? "このアカウントには管理者権限がありません。"
-                  : "",
-            });
-        } catch {
-          if (active && current === sequence)
-            setState({
-              user: null,
-              loading: false,
-              error: "認証状態の確認に失敗しました。",
-            });
-        }
-      });
-      return () => {
-        active = false;
-        unsubscribe();
-      };
-    } catch (error) {
-      setState({
-        user: null,
-        loading: false,
-        error: error instanceof Error ? error.message : "認証設定エラー",
-      });
+    let check: AbortController | undefined;
+    // A document restored from bfcache can retain the old in-memory Auth
+    // instance even after a logout in a later document in the same tab.
+    function hideCachedPage(event: PageTransitionEvent) {
+      if (event.persisted) document.body.hidden = true;
     }
-  }, []);
-  return (
-    <Context.Provider
-      value={{ ...state, signOut: () => signOut(clientAuth()) }}
-    >
-      {children}
-    </Context.Provider>
-  );
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) window.location.reload();
+    }
+    window.addEventListener("pagehide", hideCachedPage);
+    window.addEventListener("pageshow", restore);
+    const unsubscribe = onIdTokenChanged(clientAuth(), (user) => {
+      check?.abort();
+      if (!user) {
+        setUid("");
+        router.replace("/admin/login");
+        return;
+      }
+      check = new AbortController();
+      const { signal } = check;
+      // The server verifies revocation and the user's current claim.
+      api("/admin", { signal })
+        .then(() => {
+          if (!signal.aborted) {
+            setError("");
+            setUid(user.uid);
+          }
+        })
+        .catch((e) => {
+          if (!signal.aborted) {
+            setUid("");
+            setError(messageFor(e));
+          }
+        });
+    });
+    return () => {
+      check?.abort();
+      window.removeEventListener("pagehide", hideCachedPage);
+      window.removeEventListener("pageshow", restore);
+      unsubscribe();
+    };
+  }, [router]);
+
+  function logout() {
+    setUid("");
+    void signOut(clientAuth()).catch(() =>
+      setError("ログアウトできませんでした。再度お試しください。"),
+    );
+  }
+  return { uid, error, logout };
 }
-export const useAdminAuth = () => useContext(Context);

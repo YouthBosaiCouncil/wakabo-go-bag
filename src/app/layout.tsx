@@ -1,38 +1,44 @@
-import { ReactNode } from 'react'
-import { ThemeProvider } from 'next-themes'
-import type { Metadata, Viewport } from 'next'
-import './globals.css'
+import type { Metadata, Viewport } from "next";
+import localFont from "next/font/local";
+import { headers } from "next/headers";
+import { ThemeProvider } from "next-themes";
+import type { ReactNode } from "react";
+import "./globals.css";
+import "@/modules/admin/results.css";
+
+const display = localFont({
+  src: "./rounded.woff2",
+  display: "swap",
+  variable: "--font-rounded",
+  weight: "900",
+  adjustFontFallback: false,
+});
 
 export const metadata: Metadata = {
-  title: process.env.NEXT_PUBLIC_APP_NAME || '防災持ち出し袋作成支援ツール',
-  description: process.env.NEXT_PUBLIC_APP_DESCRIPTION || '災害時の持ち出し袋作成を支援するWebアプリケーション',
-  keywords: ['防災', '災害対策', '持ち出し袋', '避難', '緊急時対応'],
-  authors: [{ name: 'Wakabo Team' }],
-  robots: 'index, follow',
-}
+  title: process.env.NEXT_PUBLIC_APP_NAME || "防災もちだしバッグ",
+  description:
+    process.env.NEXT_PUBLIC_APP_DESCRIPTION ||
+    "避難するときに大切なものを選んで、みんなの持ち出し袋と比べてみよう。",
+  robots: "index, follow",
+};
 
-export const viewport: Viewport = {
-  width: 'device-width',
-  initialScale: 1,
-}
+export const viewport: Viewport = { width: "device-width", initialScale: 1 };
 
-interface RootLayoutProps {
-  children: ReactNode
-}
-
-export default function RootLayout({ children }: RootLayoutProps) {
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
-    <html lang="ja" suppressHydrationWarning>
+    <html lang="ja" className={display.variable} suppressHydrationWarning>
       <body>
         <ThemeProvider
+          nonce={nonce}
           attribute="class"
-          enableSystem={true}
-          themes={['light', 'dark']}
+          enableSystem
           defaultTheme="system"
+          enableColorScheme={false}
         >
           {children}
         </ThemeProvider>
       </body>
     </html>
-  )
+  );
 }

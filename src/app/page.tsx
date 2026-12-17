@@ -1,6 +1,6 @@
-
-import PublicPage from './PublicPage';
+import { isWorkspaceConfigured } from "@/server/availability";
+import PublicPage from "./PublicPage";
 
 export default function Page() {
-  return <PublicPage />;
+  return <PublicPage configured={isWorkspaceConfigured()} />;
 }

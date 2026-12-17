@@ -1,20 +1,16 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assertFails,
   initializeTestEnvironment,
   type RulesTestEnvironment,
 } from "@firebase/rules-unit-testing";
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  updateDoc,
-} from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, setDoc, updateDoc } from "firebase/firestore";
+import { assertLocal, localProject } from "../src/server/config.ts";
 import { WorkspaceService } from "../src/server/service";
 import { adminAuth, adminDb } from "../src/server/firebase-admin";
 import { handle } from "../src/server/http";
@@ -22,26 +18,19 @@ import { handleMaintenance } from "../src/server/maintenance";
 import { Timestamp } from "firebase-admin/firestore";
 import type { Actor } from "../src/domain/model";
 
-const projectId = "demo-wakabo";
+const projectId = localProject;
 const administrator: Actor = { uid: "admin-user", admin: true };
 const participant: Actor = { uid: "participant-a", admin: false };
 let env: RulesTestEnvironment;
 let service: WorkspaceService;
 beforeAll(async () => {
-  if (
-    !process.env.FIRESTORE_EMULATOR_HOST ||
-    !process.env.FIREBASE_AUTH_EMULATOR_HOST
-  )
-    throw new Error(
-      "Run npm run test:emulator. Real Firebase is never used in tests.",
-    );
-  process.env.FIREBASE_PROJECT_ID = projectId;
+  assertLocal(process.env);
   env = await initializeTestEnvironment({
     projectId,
     firestore: {
       rules: await readFile("firestore.rules", "utf8"),
       host: "127.0.0.1",
-      port: 8080,
+      port: 8180,
     },
   });
   service = new WorkspaceService(adminDb(), projectId);
@@ -51,8 +40,27 @@ beforeEach(async () => {
 });
 afterAll(async () => {
   await env?.cleanup();
-  await adminDb().terminate();
+  if (service) await service.db.terminate();
 });
+// The real .private directory may contain keys and other projects' backups.
+function migrate(...flags: string[]) {
+  const cwd = mkdtempSync(join(tmpdir(), "wakabo-migration-"));
+  try {
+    return execFileSync(
+      process.execPath,
+      [
+        "--import",
+        import.meta.resolve("tsx"),
+        resolve("scripts/migrate.mts"),
+        "--project=demo-wakabo",
+        ...flags,
+      ],
+      { env: process.env, cwd, stdio: "pipe", encoding: "utf8", timeout: 20_000 },
+    );
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+}
 const catalogData = {
   name: "教材",
   items: [
@@ -89,8 +97,7 @@ describe("direct Firestore boundary", () => {
               .authenticatedContext(identity, {
                 admin: identity === "admin",
                 firebase: {
-                  sign_in_provider:
-                    identity === "anonymous" ? "anonymous" : "password",
+                  sign_in_provider: identity === "anonymous" ? "anonymous" : "password",
                 },
               })
               .firestore();
@@ -110,9 +117,7 @@ describe("direct Firestore boundary", () => {
         await assertFails(updateDoc(ref, { name: "changed" }));
         await assertFails(deleteDoc(ref));
       }
-      await assertFails(
-        getDocs(collection(db, `${service.root.path}/v2Sessions`)),
-      );
+      await assertFails(getDocs(collection(db, `${service.root.path}/v2Sessions`)));
     });
 });
 describe("server workflows", () => {
@@ -120,18 +125,18 @@ describe("server workflows", () => {
     await expect(service.listCatalogs(participant)).rejects.toMatchObject({
       status: 403,
     });
-    await expect(
-      service.saveCatalog(participant, catalogData),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.saveCatalog(participant, catalogData)).rejects.toMatchObject({
+      status: 403,
+    });
     await expect(service.createSession(participant, {})).rejects.toMatchObject({
       status: 403,
     });
-    await expect(
-      service.deleteSession(participant, "victim"),
-    ).rejects.toMatchObject({ status: 403 });
-    await expect(
-      service.activatePublic(participant, "victim"),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.deleteSession(participant, "victim")).rejects.toMatchObject({
+      status: 403,
+    });
+    await expect(service.activatePublic(participant, "victim")).rejects.toMatchObject({
+      status: 403,
+    });
   });
   it("preserves deliberate same-device ballots but deduplicates retries and concurrent retries", async () => {
     const { id } = await fixture();
@@ -148,9 +153,61 @@ describe("server workflows", () => {
     await expect(
       service.submit(participant, id, { ...first, selectedItemIds: ["food"] }),
     ).rejects.toMatchObject({ status: 409 });
-    expect(JSON.stringify(result)).not.toMatch(
-      /ownerUid|accessCode|participant-a|selectedItemIds/,
-    );
+    expect(JSON.stringify(result)).not.toMatch(/ownerUid|accessCode|participant-a|selectedItemIds/);
+  });
+  it("does not retain raw UIDs or extra copies of current or superseded ballots in receipts", async () => {
+    const { id } = await fixture("lesson");
+    const [team] = await service.listTeams(administrator, id);
+    await service.join(participant, team.accessCode);
+    const votes = ["water", "water", "food"].map((item) => ballot([item], team.id));
+    for (const vote of votes) await service.submit(participant, id, vote);
+    const ref = service.session(id);
+    const answers = await ref.collection("answers").get();
+    const receipts = await ref.collection("receipts").get();
+    expect(answers.size).toBe(1);
+    expect(answers.docs[0].data()).toEqual({
+      selectedItemIds: ["food"],
+      teamId: team.id,
+      generation: 1,
+      submittedAt: expect.any(String),
+    });
+    expect(receipts.size).toBe(3);
+    const digests = new Set();
+    for (const doc of receipts.docs) {
+      expect(doc.data()).toEqual({
+        selectionDigest: expect.stringMatching(/^[0-9a-f]{64}$/),
+        submittedAt: expect.any(String),
+      });
+      digests.add(doc.get("selectionDigest"));
+    }
+    expect(digests.size).toBe(3);
+    await expect(service.submit(participant, id, votes[0])).resolves.toMatchObject({
+      replayed: true,
+    });
+    expect((await service.results(participant, id)).aggregate.counts).toEqual({
+      water: 0,
+      food: 1,
+    });
+  });
+  it("accepts exact pre-upgrade retries and rejects changed payloads even after closing", async () => {
+    const { id } = await fixture();
+    await service.join(participant);
+    const first = ballot(["water", "food"]);
+    await service.submit(participant, id, first);
+    const [receipt] = (await service.session(id).collection("receipts").get()).docs;
+    await receipt.ref.set({
+      selectedItemIds: first.selectedItemIds,
+      submittedAt: receipt.get("submittedAt"),
+    });
+    await service.setStatus(administrator, id, "closed");
+    await expect(service.submit(participant, id, first)).resolves.toEqual({
+      submitted: true,
+      replayed: true,
+    });
+    await expect(
+      service.submit(participant, id, { ...first, selectedItemIds: ["food", "water"] }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await service.results(participant, id)).aggregate.submittedCount).toBe(1);
   });
   it("rejects empty, duplicate, unknown, non-string, forged and oversize ballots", async () => {
     const { id } = await fixture();
@@ -176,30 +233,24 @@ describe("server workflows", () => {
         teamId: "fake",
       }),
     ).rejects.toThrow();
-    expect(
-      (await service.results(participant, id)).aggregate.submittedCount,
-    ).toBe(0);
+    expect((await service.results(participant, id)).aggregate.submittedCount).toBe(0);
   });
   it("requires membership, prevents cross-session access, rejects closed joins/submissions", async () => {
     const { id } = await fixture();
-    await expect(
-      service.submit(participant, id, ballot()),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.submit(participant, id, ballot())).rejects.toMatchObject({ status: 403 });
     await expect(service.results(participant, id)).rejects.toMatchObject({
       status: 403,
     });
     await service.join(participant);
     await service.setStatus(administrator, id, "closed");
-    await expect(
-      service.submit(participant, id, ballot()),
-    ).rejects.toMatchObject({ status: 409 });
+    await expect(service.submit(participant, id, ballot())).rejects.toMatchObject({ status: 409 });
     await expect(service.join(participant)).rejects.toMatchObject({
       status: 404,
     });
     const other = await fixture();
-    await expect(
-      service.submit(participant, other.id, ballot()),
-    ).rejects.toMatchObject({ status: 403 });
+    await expect(service.submit(participant, other.id, ballot())).rejects.toMatchObject({
+      status: 403,
+    });
   });
   it("creates all teams atomically, uses private indexed codes and replaces team ballots", async () => {
     const { id } = await fixture("lesson");
@@ -214,9 +265,7 @@ describe("server workflows", () => {
       submittedCount: 1,
       counts: { water: 0, food: 1 },
     });
-    expect(
-      (await service.session(id).collection("answers").get()).docs[0].id,
-    ).toBe(teams[0].id);
+    expect((await service.session(id).collection("answers").get()).docs[0].id).toBe(teams[0].id);
     await expect(service.join(participant, "1234")).rejects.toMatchObject({
       status: 400,
     });
@@ -238,14 +287,12 @@ describe("server workflows", () => {
     });
     await service.submit(participant, id, first);
     expect(
-      (
-        await service.session(id).collection("answers").doc(teams[0].id).get()
-      ).data()!.selectedItemIds,
+      (await service.session(id).collection("answers").doc(teams[0].id).get()).data()!
+        .selectedItemIds,
     ).toEqual(["water"]);
     expect(
-      (
-        await service.session(id).collection("answers").doc(teams[1].id).get()
-      ).data()!.selectedItemIds,
+      (await service.session(id).collection("answers").doc(teams[1].id).get()).data()!
+        .selectedItemIds,
     ).toEqual(["food"]);
     expect((await service.results(participant, id)).aggregate).toMatchObject({
       submittedCount: 2,
@@ -273,32 +320,37 @@ describe("server workflows", () => {
       .collection("participants")
       .doc("one")
       .set({ selectedItems: ["水"] });
-    const run = () =>
-      execFileSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          "scripts/migrate.mts",
-          "--project=demo-wakabo",
-          "--apply",
-        ],
-        { env: process.env, encoding: "utf8", timeout: 20000 },
-      );
+    const run = () => migrate("--apply");
+    expect(migrate()).toContain('"mode":"dry-run"');
+    expect((await service.listSessions(administrator)).sessions).toHaveLength(0);
     expect(run()).toContain('"answers":1');
-    expect(
-      (await service.listCatalogs(administrator)).map((c) => c.name).sort(),
-    ).toEqual(["教材", "未使用教材"].sort());
+    expect((await service.listCatalogs(administrator)).entries.map((c) => c.name).sort()).toEqual(
+      ["教材", "未使用教材"].sort(),
+    );
     const imported = (await service.listSessions(administrator)).sessions[0];
-    expect(
-      (await service.results(administrator, imported.id)).aggregate
-        .submittedCount,
-    ).toBe(1);
+    expect((await service.results(administrator, imported.id)).aggregate.submittedCount).toBe(1);
     expect((await old.collection("participants").get()).size).toBe(1);
     expect(run()).toContain('"sessions":0');
-    await expect(
-      service.setStatus(administrator, imported.id, "open"),
-    ).rejects.toMatchObject({ status: 409 });
+    await expect(service.setStatus(administrator, imported.id, "open")).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+  it("avoids duplicate imports of legacy catalogs with previously incompatible IDs", async () => {
+    const source = "学級1";
+    await service.root
+      .collection("itemLists")
+      .doc(source)
+      .set({ name: "教材", items: ["水"] });
+    const previous = service.catalogs().doc("legacy-" + source);
+    await previous.set({ marker: true });
+    expect(() => migrate("--apply")).toThrow("incompatible ID");
+    expect((await previous.get()).get("marker")).toBe(true);
+    expect((await service.catalogs().get()).size).toBe(1);
+    await previous.delete();
+    expect(migrate("--apply")).toContain('"catalogs":1');
+    const [catalog] = (await service.listCatalogs(administrator)).entries;
+    expect((await service.getCatalog(administrator, catalog.id)).name).toBe("教材");
+    expect(migrate("--apply")).toContain('"catalogs":0');
   });
   it("continues the active public session with existing counts and fresh authenticated ballots", async () => {
     await service.root
@@ -311,42 +363,31 @@ describe("server workflows", () => {
       .collection("participants")
       .doc("one")
       .set({ selectedItems: ["水"] });
-    const args = [
-      "--import",
-      "tsx",
-      "scripts/migrate.mts",
-      "--project=demo-wakabo",
-      "--continue-public",
-      "--apply",
-    ];
-    const run = () =>
-      execFileSync(process.execPath, args, {
-        env: process.env,
-        encoding: "utf8",
-        timeout: 20000,
-      });
+    const run = () => migrate("--apply", "--continue-public");
     expect(run()).toContain('"continuedPublicSessions":1');
     const info = await service.join(participant);
     expect(info.session.status).toBe("open");
-    expect(
-      (await service.results(participant, info.session.id)).aggregate
-        .submittedCount,
-    ).toBe(1);
-    await service.submit(
-      participant,
-      info.session.id,
-      ballot([info.session.catalog.items[0].id]),
-    );
-    expect(
-      (await service.results(participant, info.session.id)).aggregate
-        .submittedCount,
-    ).toBe(2);
+    expect((await service.results(participant, info.session.id)).aggregate.submittedCount).toBe(1);
+    await service.submit(participant, info.session.id, ballot([info.session.catalog.items[0].id]));
+    expect((await service.results(participant, info.session.id)).aggregate.submittedCount).toBe(2);
     await service.setStatus(administrator, info.session.id, "closed");
     expect(run()).toContain('"sessions":0');
     expect((await service.pointer().get()).data()!.activeSessionId).toBeNull();
-    expect((await service.session(info.session.id).get()).data()!.status).toBe(
-      "closed",
-    );
+    expect((await service.session(info.session.id).get()).data()!.status).toBe("closed");
+  });
+  it("refuses to replace an existing public session when migrating a different active source", async () => {
+    const current = await fixture();
+    await service.root
+      .collection("itemLists")
+      .doc("used")
+      .set({ name: "教材", items: ["水"] });
+    await service.root
+      .collection("PublicSessions")
+      .doc("active")
+      .set({ name: "旧ワーク", itemListId: "used", isActive: true });
+    expect(() => migrate("--apply", "--continue-public")).toThrow("active v2 session");
+    expect((await service.pointer().get()).get("activeSessionId")).toBe(current.id);
+    expect((await service.listCatalogs(administrator)).entries).toHaveLength(1);
   });
   it("keeps historical labels and votes fixed after catalog edit/deletion", async () => {
     const { id, catalogId } = await fixture();
@@ -358,11 +399,7 @@ describe("server workflows", () => {
       catalogId,
     );
     await expect(
-      service.saveCatalog(
-        administrator,
-        { ...catalogData, version: 1 },
-        catalogId,
-      ),
+      service.saveCatalog(administrator, { ...catalogData, version: 1 }, catalogId),
     ).rejects.toMatchObject({ status: 409 });
     await service.deleteCatalog(administrator, catalogId);
     const result = await service.results(participant, id);
@@ -383,22 +420,64 @@ describe("server workflows", () => {
     await service
       .member(service.session(old), participant.uid)
       .set({ generation: 1, teamId: null, teamNumber: null });
-    await expect(
-      service.submit(participant, old, ballot()),
-    ).rejects.toMatchObject({ status: 409 });
+    expect((await service.results(participant, old)).session.status).toBe("closed");
+    expect((await service.results(administrator, current)).session.status).toBe("open");
+    await expect(service.submit(participant, old, ballot())).rejects.toMatchObject({ status: 409 });
   });
   it("does not lose counts during concurrent submissions", async () => {
     const { id } = await fixture();
     await service.join(participant);
-    await Promise.all(
-      Array.from({ length: 6 }, () =>
-        service.submit(participant, id, ballot()),
-      ),
-    );
+    await Promise.all(Array.from({ length: 6 }, () => service.submit(participant, id, ballot())));
     expect((await service.results(participant, id)).aggregate).toMatchObject({
       submittedCount: 6,
       counts: { water: 6 },
     });
+  });
+  it("accepts an entire 50-team class concurrently, including identical retries and replacements", async () => {
+    const { id: itemListId } = await service.saveCatalog(administrator, catalogData);
+    const { id } = await service.createSession(administrator, {
+      name: "全チーム",
+      kind: "lesson",
+      itemListId,
+      teamCount: 50,
+    });
+    await service.setStatus(administrator, id, "open");
+    const teams = await service.listTeams(administrator, id);
+    expect(teams).toHaveLength(50);
+    const participants = teams.map((team) => ({
+      actor: { uid: "test-team-" + team.teamNumber, admin: false },
+      code: team.accessCode,
+      first: ballot(["water", "food"], team.id),
+      replacement: ballot(["food"], team.id),
+    }));
+    await Promise.all(participants.map(({ actor, code }) => service.join(actor, code)));
+    await Promise.all(participants.map(({ actor, first }) => service.submit(actor, id, first)));
+    expect((await service.results(administrator, id)).aggregate).toMatchObject({
+      submittedCount: 50,
+      counts: { water: 50, food: 50 },
+    });
+    const retries = await Promise.all(
+      participants.map(({ actor, first }) => service.submit(actor, id, first)),
+    );
+    expect(retries.every((v) => v.replayed)).toBe(true);
+    await Promise.all(
+      participants.map(({ actor, replacement }) => service.submit(actor, id, replacement)),
+    );
+    expect((await service.results(participants[0].actor, id)).aggregate).toMatchObject({
+      submittedCount: 50,
+      counts: { water: 0, food: 50 },
+    });
+    expect((await service.session(id).collection("answers").get()).size).toBe(50);
+    expect((await service.session(id).collection("receipts").get()).size).toBe(100);
+  });
+  it("rolls back the answer and receipt when the aggregate is missing", async () => {
+    const { id } = await fixture();
+    await service.join(participant);
+    const session = service.session(id);
+    await session.collection("aggregates").doc("current").delete();
+    await expect(service.submit(participant, id, ballot())).rejects.toThrow();
+    expect((await session.collection("answers").get()).empty).toBe(true);
+    expect((await session.collection("receipts").get()).empty).toBe(true);
   });
   it("recursively deletes answers, members, receipts and invite indexes and supports retries", async () => {
     const { id } = await fixture("workshop");
@@ -412,6 +491,165 @@ describe("server workflows", () => {
     await expect(service.join(participant, code)).rejects.toMatchObject({
       status: 404,
     });
+  });
+  it("never deletes unmarked children or exposes codes from missing, archived or deleting sessions", async () => {
+    const { id, catalogId } = await fixture("lesson");
+    const ref = service.session(id);
+    await ref.update({ legacySource: "old" });
+    await expect(service.listTeams(administrator, id)).rejects.toMatchObject({ status: 404 });
+    await ref.update({ legacySource: null, status: "deleting" });
+    await expect(service.invitations(administrator, id)).rejects.toMatchObject({ status: 404 });
+    await expect(service.listTeams(administrator, id)).rejects.toMatchObject({ status: 404 });
+    await ref.delete();
+    await service.catalogs().doc(catalogId).delete();
+    await service.deleteSession(administrator, id);
+    await service.deleteCatalog(administrator, catalogId);
+    expect((await ref.collection("teams").get()).size).toBe(2);
+    expect((await service.catalogs().doc(catalogId).collection("versions").get()).size).toBe(1);
+    await expect(service.listTeams(administrator, id)).rejects.toMatchObject({ status: 404 });
+  });
+  it("retains a closed parent after an interrupted recursive delete so an administrator can resume", async () => {
+    const { id, catalogId } = await fixture();
+    await service.join(participant);
+    const fail = vi.spyOn(service.db, "recursiveDelete");
+    try {
+      fail.mockRejectedValueOnce(new Error("interrupted"));
+      await expect(service.deleteSession(administrator, id)).rejects.toThrow("interrupted");
+      expect((await service.session(id).get()).get("status")).toBe("deleting");
+      expect((await service.pointer().get()).get("activeSessionId")).toBeNull();
+      await expect(service.setStatus(administrator, id, "open")).rejects.toMatchObject({
+        status: 404,
+      });
+      await expect(service.submit(participant, id, ballot())).rejects.toMatchObject({
+        status: 409,
+      });
+      fail.mockRejectedValueOnce(new Error("interrupted"));
+      await expect(service.deleteCatalog(administrator, catalogId)).rejects.toThrow("interrupted");
+      expect((await service.catalogs().doc(catalogId).get()).get("deleting")).toBe(true);
+      await expect(service.getCatalog(administrator, catalogId)).rejects.toMatchObject({
+        status: 404,
+      });
+    } finally {
+      fail.mockRestore();
+    }
+    await service.deleteSession(administrator, id);
+    await service.deleteCatalog(administrator, catalogId);
+    expect(await service.session(id).listCollections()).toHaveLength(0);
+    expect((await service.session(id).get()).exists).toBe(false);
+    expect((await service.catalogs().doc(catalogId).get()).exists).toBe(false);
+  });
+  for (const kind of ["lesson", "workshop"] as const) {
+    it(
+      "invalidates prior invitations and membership on " + kind + " rotation without losing totals",
+      async () => {
+        const { id } = await fixture(kind);
+        await expect(service.invitations(participant, id)).rejects.toMatchObject({ status: 403 });
+        await expect(service.rotateCodes(participant, id, 1)).rejects.toMatchObject({
+          status: 403,
+        });
+        const before = await service.invitations(administrator, id);
+        const { team } = await service.join(participant, before[0].accessCode);
+        const original = ballot(["water"], team?.id);
+        await service.submit(participant, id, original);
+        const page = await service.listSessions(administrator);
+        expect(JSON.stringify(page)).not.toMatch(/accessCode|description|items|selectedItemIds/);
+        await service.rotateCodes(administrator, id, 1);
+        await expect(service.rotateCodes(administrator, id, 1)).rejects.toMatchObject({
+          status: 409,
+        });
+        const after = await service.invitations(administrator, id);
+        expect(after.length).toBe(kind === "lesson" ? 2 : 1);
+        for (const [i, invite] of before.entries()) {
+          expect(invite.accessCode).not.toBe(after[i].accessCode);
+          expect((await service.invite(invite.accessCode).get()).exists).toBe(false);
+          await expect(service.join(participant, invite.accessCode)).rejects.toMatchObject({
+            status: 404,
+          });
+        }
+        await expect(service.results(participant, id)).rejects.toMatchObject({ status: 403 });
+        await expect(service.submit(participant, id, original)).rejects.toMatchObject({
+          status: 403,
+        });
+        const info = await service.join(participant, after[0].accessCode);
+        expect(info.session.generation).toBe(2);
+        expect(info.team).toEqual(team);
+        await expect(service.submit(participant, id, original)).rejects.toMatchObject({
+          status: 403,
+        });
+        await service.submit(participant, id, {
+          ...original,
+          selectedItemIds: ["food"],
+          generation: 2,
+        });
+        const result = await service.results(participant, id);
+        expect(result.aggregate.submittedCount).toBe(kind === "lesson" ? 1 : 2);
+        expect(result.aggregate.counts).toEqual({ water: kind === "lesson" ? 0 : 1, food: 1 });
+      },
+    );
+  }
+  it("checks the invitation against the session or team and projects nested data", async () => {
+    const { id } = await fixture("lesson");
+    const [first, second] = await service.listTeams(administrator, id);
+    const fakeCode = "0123456789ABCDEF";
+    await service
+      .invite(fakeCode)
+      .set({ sessionId: id, generation: 1, teamId: second.id, teamNumber: first.teamNumber });
+    await expect(service.join(participant, fakeCode)).rejects.toMatchObject({ status: 404 });
+    await service.session(id).update({ "catalog.private": "hidden" });
+    await service
+      .session(id)
+      .collection("aggregates")
+      .doc("current")
+      .update({ private: "hidden", "counts.extra": 123 });
+    const info = await service.join(participant, first.accessCode);
+    const result = await service.results(participant, id);
+    expect(JSON.stringify({ info, result })).not.toMatch(/accessCode|hidden|extra/);
+  });
+  it("paginates summaries with equal timestamps and checks versions when starting a session", async () => {
+    const batch = service.db.batch();
+    for (let i = 0; i < 31; i++)
+      batch.set(service.catalogs().doc("cat-" + i), {
+        ...catalogData,
+        version: 1,
+        createdAt: "2026-10-01T00:00:00.000Z",
+      });
+    await batch.commit();
+    const page = await service.listCatalogs(administrator);
+    const more = await service.listCatalogs(administrator, page.nextCursor!);
+    expect(page.entries).toHaveLength(30);
+    expect(more.entries).toHaveLength(1);
+    expect(more.nextCursor).toBeNull();
+    expect(new Set([...page.entries, ...more.entries].map((entry) => entry.id)).size).toBe(31);
+    expect(page.entries[0]).not.toHaveProperty("items");
+    const id = page.entries[0].id;
+    await expect(service.getCatalog(participant, id)).rejects.toMatchObject({ status: 403 });
+    expect((await service.getCatalog(administrator, id)).items).toHaveLength(2);
+    await expect(
+      service.createSession(administrator, {
+        name: "テスト",
+        kind: "public",
+        itemListId: id,
+        catalogVersion: 2,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    await expect(
+      service.saveCatalog(administrator, {
+        ...catalogData,
+        items: [catalogData.items[0], { id: "next", name: " 水 " }],
+      }),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+  it("serializes a shared counter without dropping requests or relaxing its limit", async () => {
+    const services = [service, new WorkspaceService(service.db, projectId)];
+    const attempts = await Promise.allSettled(
+      Array.from({ length: 50 }, (_, i) => services[i % 2].rateLimit("shared", 41)),
+    );
+    expect(attempts.filter((r) => r.status === "fulfilled")).toHaveLength(41);
+    for (const result of attempts) {
+      if (result.status === "rejected") expect(result.reason).toMatchObject({ status: 429 });
+    }
+    await expect(service.rateLimit("shared", 41)).rejects.toMatchObject({ status: 429 });
+    await expect(service.rateLimit("other", 41)).resolves.toBeUndefined();
   });
   it("enforces distributed rate limits", async () => {
     await service.rateLimit("test", 1);
@@ -429,19 +667,12 @@ describe("HTTP authentication and input boundary", () => {
       const url = "http://localhost/api/maintenance";
       expect((await handleMaintenance(new Request(url))).status).toBe(401);
       expect(
-        (
-          await handleMaintenance(
-            new Request(url, { headers: { authorization: "Bearer forged" } }),
-          )
-        ).status,
+        (await handleMaintenance(new Request(url, { headers: { authorization: "Bearer forged" } })))
+          .status,
       ).toBe(401);
       const limits = service.root.collection("v2RateLimits");
-      await limits
-        .doc("expired")
-        .set({ expiresAt: Timestamp.fromMillis(Date.now() - 60_000) });
-      await limits
-        .doc("active")
-        .set({ expiresAt: Timestamp.fromMillis(Date.now() + 60_000) });
+      await limits.doc("expired").set({ expiresAt: Timestamp.fromMillis(Date.now() - 60_000) });
+      await limits.doc("active").set({ expiresAt: Timestamp.fromMillis(Date.now() + 60_000) });
       const result = await handleMaintenance(
         new Request(url, {
           headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
@@ -459,29 +690,20 @@ describe("HTTP authentication and input boundary", () => {
   async function token(admin: boolean) {
     const email = `${crypto.randomUUID()}@example.test`;
     const password = "test-only-strong-password";
-    const endpoint =
-      "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:";
-    const options = {
+    const endpoint = "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:";
+    const options: RequestInit = {
       method: "POST",
+      redirect: "error",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email, password, returnSecureToken: true }),
     };
-    const signed = await (
-      await fetch(`${endpoint}signUp?key=demo`, options)
-    ).json();
-    if (admin)
-      await adminAuth().setCustomUserClaims(signed.localId, { admin: true });
-    return (
-      await (
-        await fetch(`${endpoint}signInWithPassword?key=demo`, options)
-      ).json()
-    ).idToken as string;
+    const signed = await (await fetch(`${endpoint}signUp?key=demo`, options)).json();
+    if (admin) await adminAuth().setCustomUserClaims(signed.localId, { admin: true });
+    return (await (await fetch(`${endpoint}signInWithPassword?key=demo`, options)).json())
+      .idToken as string;
   }
   it("rejects missing/forged tokens before touching administrative data", async () => {
-    for (const headers of [{}, { authorization: "Bearer forged" }] as Record<
-      string,
-      string
-    >[]) {
+    for (const headers of [{}, { authorization: "Bearer forged" }] as Record<string, string>[]) {
       const response = await handle(
         new Request("http://localhost/api/workspace/catalogs", { headers }),
         ["catalogs"],
@@ -511,6 +733,59 @@ describe("HTTP authentication and input boundary", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toContain("no-store");
   });
+  it("refuses a stale admin claim even if the old token has not yet expired", async () => {
+    const original = await token(true);
+    const decoded = await adminAuth().verifyIdToken(original, true);
+    await adminAuth().setCustomUserClaims(decoded.uid, {});
+    const response = await handle(
+      new Request("http://localhost/api/workspace/admin", {
+        headers: { authorization: "Bearer " + original },
+      }),
+      ["admin"],
+    );
+    expect(response.status).toBe(403);
+  });
+  it("fails closed on disabled users, unknown routes and unexpected mutation bodies", async () => {
+    const original = await token(true);
+    const request = (method: string, body?: string) =>
+      new Request("http://localhost/api/workspace/", {
+        method,
+        headers: { authorization: "Bearer " + original },
+        body,
+      });
+    expect((await handle(request("POST"), ["sessions", "x", "invalid"])).status).toBe(404);
+    expect((await handle(request("POST"), ["join", "trailing"])).status).toBe(404);
+    expect((await handle(request("POST"), ["sessions/x/open"])).status).toBe(404);
+    expect((await handle(request("POST", "{}"), ["sessions", "x", "open"])).status).toBe(413);
+    const { uid } = await adminAuth().verifyIdToken(original);
+    await adminAuth().updateUser(uid, { disabled: true });
+    const response = await handle(request("GET"), ["admin"]);
+    expect(response.status).toBe(401);
+    expect(response.headers.get("www-authenticate")).toBe("Bearer");
+    expect(response.headers.get("cache-control")).toContain("no-store");
+  });
+  it("fails closed without invalidating the client session when the auth service is unavailable", async () => {
+    const verify = vi
+      .spyOn(adminAuth(), "verifyIdToken")
+      .mockRejectedValueOnce(
+        Object.assign(new Error("sensitive diagnostic"), { code: "app/network-error" }),
+      );
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await handle(
+        new Request("http://localhost/api/workspace/admin", {
+          headers: { authorization: "Bearer test" },
+        }),
+        ["admin"],
+      );
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain("sensitive diagnostic");
+      expect(JSON.stringify(log.mock.calls)).not.toContain("sensitive diagnostic");
+    } finally {
+      verify.mockRestore();
+      log.mockRestore();
+    }
+  });
   it("rejects cross-origin requests, invalid JSON and oversized streamed bodies", async () => {
     const auth = await token(true);
     const request = (body: string, origin = "http://localhost") =>
@@ -523,12 +798,8 @@ describe("HTTP authentication and input boundary", () => {
         },
         body,
       });
-    expect(
-      (await handle(request("{}", "https://evil.test"), ["catalogs"])).status,
-    ).toBe(403);
+    expect((await handle(request("{}", "https://evil.test"), ["catalogs"])).status).toBe(403);
     expect((await handle(request("{"), ["catalogs"])).status).toBe(400);
-    expect(
-      (await handle(request("a".repeat(65537)), ["catalogs"])).status,
-    ).toBe(413);
+    expect((await handle(request("a".repeat(65537)), ["catalogs"])).status).toBe(413);
   });
 });

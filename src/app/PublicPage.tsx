@@ -1,131 +1,133 @@
 "use client";
 import { useEffect, useState } from "react";
 import dynamic from "next/dynamic";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import AppShell from "@/components/AppShell";
-import { Button, Card, Notification } from "@/components/ui";
-import ParticipantMode from "@/modules/participant/ParticipantMode";
+import { Loading } from "@/components/ui";
+import ParticipantMode, { OpeningWork } from "@/modules/participant/ParticipantMode";
+import JoinForm from "@/modules/participant/JoinForm";
+import PracticeResult from "@/modules/participant/PracticeResult";
+import { practice } from "@/domain/catalog";
 import type { Participation } from "@/domain/model";
-import type { NotificationType } from "@/types";
-const ResultsDashboard = dynamic(
-  () => import("@/modules/admin/ResultsDashboard"),
-  { loading: () => <p role="status">結果を読み込み中...</p> },
-);
+
+const ResultsDashboard = dynamic(() => import("@/modules/admin/ResultsDashboard"), {
+  loading: () => <Loading>結果を読み込み中…</Loading>,
+});
+
+type Phase =
+  | { kind: "join"; returning?: boolean }
+  | { kind: "loading" }
+  | { kind: "pick"; info: Participation; initial?: string[]; focus?: boolean }
+  | { kind: "practice"; reason: string; initial?: string[] }
+  | { kind: "practiceResult"; selected: string[]; reason: string }
+  | { kind: "results"; info: Participation; selected: string[] };
 
 export default function PublicPage({
   codeEntry = false,
+  configured,
 }: {
   codeEntry?: boolean;
+  configured: boolean;
 }) {
-  const [info, setInfo] = useState<Participation | null>(null);
-  const [phase, setPhase] = useState<
-    "loading" | "join" | "error" | "participating" | "results"
-  >(codeEntry ? "join" : "loading");
-  const [error, setError] = useState("");
-  const [code, setCode] = useState("");
-  const [retry, setRetry] = useState(0);
-  const [notification, setNotification] = useState<NotificationType>(null);
-  const [hydrated, setHydrated] = useState(false);
-  useEffect(() => setHydrated(true), []);
+  const [phase, setPhase] = useState<Phase>(
+    codeEntry
+      ? { kind: "join" }
+      : configured
+        ? { kind: "loading" }
+        : { kind: "practice", reason: "回答は送信されません。" },
+  );
+
+  function rejoin() {
+    if (!configured) return window.location.reload();
+    window.scrollTo({ top: 0, behavior: "instant" });
+    setPhase(codeEntry ? { kind: "join", returning: true } : { kind: "loading" });
+  }
   useEffect(() => {
-    if (codeEntry) return;
+    if (phase.kind !== "loading") return;
     const controller = new AbortController();
-    setPhase("loading");
-    api<Participation>("/join", {
-      method: "POST",
-      body: {},
-      participant: true,
-      signal: controller.signal,
-    })
-      .then((data) => {
-        if (!controller.signal.aborted) {
-          setInfo(data);
-          setPhase("participating");
-        }
+    const { signal } = controller;
+    api<Participation>("/join", { method: "POST", body: {}, participant: true, signal })
+      .then((info) => {
+        if (!signal.aborted) setPhase({ kind: "pick", info });
       })
       .catch((error) => {
-        if (!controller.signal.aborted) {
-          setError(error.message);
-          setPhase("error");
-        }
+        if (signal.aborted) return;
+        const status =
+          error instanceof ApiError && error.status === 429
+            ? error.message
+            : error instanceof ApiError && [404, 409].includes(error.status)
+              ? "現在、公開中のワークはありません。"
+              : "公開ワークに接続できません。";
+        setPhase({ kind: "practice", reason: status + "練習の回答は送信されません。" });
       });
     return () => controller.abort();
-  }, [codeEntry, retry]);
-  async function join(event: React.FormEvent) {
-    event.preventDefault();
-    setError("");
-    setPhase("loading");
-    try {
-      setInfo(
-        await api<Participation>("/join", {
-          method: "POST",
-          body: { code },
-          participant: true,
-        }),
-      );
-      setPhase("participating");
-    } catch (error) {
-      setError(
-        error instanceof Error ? error.message : "参加できませんでした。",
-      );
-      setPhase("join");
-    }
-  }
+  }, [phase.kind]);
+
   return (
     <AppShell>
-      {notification && (
-        <Notification {...notification} onClose={() => setNotification(null)} />
-      )}
-      {phase === "loading" && (
-        <p role="status" className="text-center py-20">
-          認証・セッションを確認中...
-        </p>
-      )}
-      {phase === "error" && (
-        <Card className="max-w-lg mx-auto text-center space-y-4">
-          <p role="alert">{error}</p>
-          <Button onClick={() => setRetry((value) => value + 1)}>再試行</Button>
-        </Card>
-      )}
-      {phase === "join" && (
-        <Card className="max-w-lg mx-auto">
-          <h1 className="text-2xl font-bold mb-6">セッションに参加</h1>
-          <form onSubmit={join} className="space-y-4">
-            <label htmlFor="access-code">参加コード（16桁）</label>
-            <input
-              id="access-code"
-              value={code}
-              onChange={(event) => setCode(event.target.value)}
-              autoComplete="off"
-              autoCapitalize="characters"
-              maxLength={40}
-              required
-              className="block w-full rounded border border-border bg-input p-3 font-mono"
-            />
-            {error && (
-              <p role="alert" className="text-destructive">
-                {error}
-              </p>
-            )}
-            <Button type="submit" disabled={!hydrated}>
-              参加する
-            </Button>
-          </form>
-        </Card>
-      )}
-      {phase === "participating" && info && (
-        <ParticipantMode
-          key={`${info.session.id}:${info.session.generation}`}
-          info={info}
-          setNotification={setNotification}
-          onSubmitted={() => setPhase("results")}
+      {phase.kind === "loading" && (
+        <OpeningWork
+          onPractice={() =>
+            setPhase({ kind: "practice", reason: "練習の回答は送信されません。", initial: [] })
+          }
         />
       )}
-      {phase === "results" && info && (
+      {phase.kind === "join" && (
+        <JoinForm
+          focus={phase.returning}
+          configured={configured}
+          onJoin={(info) => setPhase({ kind: "pick", info, focus: true })}
+        />
+      )}
+      {phase.kind === "practice" && (
+        <ParticipantMode
+          info={practice}
+          canRetry={configured}
+          focus={phase.initial !== undefined}
+          practiceMessage={phase.reason}
+          initial={phase.initial}
+          onRejoin={rejoin}
+          onSubmitted={(selected) =>
+            setPhase({ kind: "practiceResult", selected, reason: phase.reason })
+          }
+        />
+      )}
+      {phase.kind === "practiceResult" && (
+        <PracticeResult
+          selected={phase.selected}
+          onBack={(reset) =>
+            setPhase({
+              kind: "practice",
+              reason: phase.reason,
+              initial: reset ? [] : phase.selected,
+            })
+          }
+        />
+      )}
+      {phase.kind === "pick" && (
+        <ParticipantMode
+          info={phase.info}
+          initial={phase.initial}
+          focus={phase.focus}
+          onRejoin={rejoin}
+          onSubmitted={(selected) => setPhase({ kind: "results", info: phase.info, selected })}
+        />
+      )}
+      {phase.kind === "results" && (
         <ResultsDashboard
-          sessionId={info.session.id}
-          participant
-          onBack={() => setPhase("participating")}
+          sessionId={phase.info.session.id}
+          participant={phase.info}
+          selected={phase.selected}
+          onRejoin={rejoin}
+          onBack={() => {
+            if (phase.info.session.kind === "public") return rejoin();
+            setPhase({
+              kind: "pick",
+              info: phase.info,
+              initial: phase.info.team ? phase.selected : [],
+              focus: true,
+            });
+          }}
         />
       )}
     </AppShell>

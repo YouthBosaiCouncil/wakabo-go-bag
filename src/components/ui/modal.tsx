@@ -1,61 +1,119 @@
+"use client";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
-import { twMerge } from "tailwind-merge";
+
 export function Modal({
-  isOpen,
-  onClose,
   title,
   children,
-  className,
+  onClose,
+  footer,
+  wide,
+  busy = false,
 }: {
-  isOpen: boolean;
-  onClose: () => void;
   title: string;
   children: ReactNode;
-  className?: string;
+  onClose: () => void;
+  footer?: ReactNode;
+  wide?: boolean;
+  busy?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const body = useRef<HTMLElement>(null);
   useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog || !isOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
+    const dialog = ref.current!;
+    const previous = document.activeElement;
     dialog.showModal();
-    const overflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    // Some dialogs contain only text or disabled actions during a retry.
+    // Add a tab stop for keyboard scrolling only while content overflows.
+    const viewport = body.current!;
+    const observer = new ResizeObserver(() => {
+      if (viewport.scrollHeight > viewport.clientHeight) viewport.tabIndex = 0;
+      else viewport.removeAttribute("tabindex");
+    });
+    observer.observe(viewport);
+    observer.observe(viewport.firstElementChild!);
     return () => {
+      observer.disconnect();
       dialog.close();
-      document.body.style.overflow = overflow;
-      previous?.focus();
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true });
     };
-  }, [isOpen]);
+  }, []);
   return (
     <dialog
       ref={ref}
       aria-labelledby={titleId}
+      aria-busy={busy}
       onCancel={(event) => {
+        // React propagates native dialog cancellation through parent dialogs.
+        event.stopPropagation();
         event.preventDefault();
-        onClose();
+        if (!busy) onClose();
       }}
-      className={twMerge(
-        "fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-lg max-h-[85vh] overflow-y-auto rounded-xl border border-border bg-background text-foreground p-6 shadow-2xl backdrop:bg-black/50",
-        className,
-      )}
+      className={wide ? "modal modal-wide" : "modal"}
     >
-      <div className="flex items-center justify-between gap-4 mb-4">
-        <h2 id={titleId} className="text-xl font-semibold">
-          {title}
-        </h2>
+      <header className="modal-head">
+        <h2 id={titleId}>{title}</h2>
         <button
           type="button"
+          className="btn btn-ghost btn-icon"
           onClick={onClose}
+          disabled={busy}
           aria-label="閉じる"
-          className="rounded p-2 focus-visible:outline-2"
         >
-          <X size={20} />
+          <X size={22} />
         </button>
-      </div>
-      {children}
+      </header>
+      <section className="modal-body" ref={body} aria-labelledby={titleId}>
+        <div className="modal-content">{children}</div>
+      </section>
+      {footer && <footer className="modal-foot">{footer}</footer>}
     </dialog>
+  );
+}
+
+export function Confirm({
+  title,
+  children,
+  label,
+  cancelLabel = "キャンセル",
+  onCancel,
+  onConfirm,
+  busy,
+  danger,
+}: {
+  title: string;
+  children: ReactNode;
+  label: string;
+  cancelLabel?: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+  busy?: boolean;
+  danger?: boolean;
+}) {
+  return (
+    <Modal
+      title={title}
+      onClose={onCancel}
+      busy={busy}
+      footer={
+        <>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={onCancel}>
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            className={danger ? "btn btn-danger" : "btn btn-primary"}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {busy ? "処理中…" : label}
+          </button>
+        </>
+      }
+    >
+      {children}
+    </Modal>
   );
 }

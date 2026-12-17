@@ -4,20 +4,58 @@
     {
       "collectionGroup": "teams",
       "fieldPath": "accessCode",
-      "indexes": [
-        { "order": "ASCENDING", "queryScope": "COLLECTION" },
-        { "order": "DESCENDING", "queryScope": "COLLECTION" },
-        { "arrayConfig": "CONTAINS", "queryScope": "COLLECTION" },
-        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
-      ]
+      "indexes": []
     },
     {
       "collectionGroup": "v2RateLimits",
       "fieldPath": "expiresAt",
       "ttl": false,
-      "indexes": [{ "order": "ASCENDING", "queryScope": "COLLECTION" }]
+      "indexes": [
+        {
+          "order": "ASCENDING",
+          "queryScope": "COLLECTION"
+        }
+      ]
     },
-    { "collectionGroup": "v2Sessions", "fieldPath": "catalog", "indexes": [] },
-    { "collectionGroup": "v2Catalogs", "fieldPath": "items", "indexes": [] }
+    {
+      "collectionGroup": "v2Sessions",
+      "fieldPath": "catalog",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "v2Catalogs",
+      "fieldPath": "items",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "v2Sessions",
+      "fieldPath": "accessCode",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "answers",
+      "fieldPath": "selectedItemIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "answers",
+      "fieldPath": "ownerUid",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "receipts",
+      "fieldPath": "selectionDigest",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "receipts",
+      "fieldPath": "selectedItemIds",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "versions",
+      "fieldPath": "items",
+      "indexes": []
+    }
   ]
 }

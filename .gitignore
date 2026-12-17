@@ -47,3 +47,12 @@ firebase-debug.log*
 /test-results/
 /playwright-report/
 !.env.example
+
+# Firebase CLI state, credential exports and emulator dumps
+.firebase/
+firebase-export-*/
+*service-account*.json
+*firebase-adminsdk*.json
+*.key
+*.p12
+*.pfx

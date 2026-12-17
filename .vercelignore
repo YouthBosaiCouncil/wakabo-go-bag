@@ -4,7 +4,16 @@
 .next/
 node_modules/
 *.log
+*.log.*
 *.tsbuildinfo
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*firebase-adminsdk*.json
 coverage/
 test-results/
 playwright-report/
+.firebase/
+firebase-export-*/

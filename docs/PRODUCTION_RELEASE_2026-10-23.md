@@ -1,5 +1,7 @@
 # 2026-10-23 本番リファクタリング
 
+> 以下は2026年10月23日時点の履歴です。現行版の運用・検証方法は [Firebaseと運用](FIREBASE_GUIDE.md) と [開発とテスト](DEVELOPMENT.md) を参照してください。
+
 対象は `YouthBosaiCouncil/wakabo-go-bag`、レビュー時点は `0918b8f`。本番URLは https://wakabo-go-bag.vercel.app/ です。新規Vercelプロジェクトは作成せず、団体の既存 `mugen-ibis-projects-e871daab/wakabo-go-bag` を更新しました。
 
 ## 変更
