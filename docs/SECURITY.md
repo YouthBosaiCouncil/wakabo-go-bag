@@ -34,20 +34,26 @@
 
 新しく依存関係を解決するときは、公開直後の不正なパッケージが入るリスクを抑えるため、npmの `min-release-age` を7日に設定しています。既に検証して固定したロックには7日以内のリリースもあります。既存のロックを保った `npm ci --ignore-scripts` を使用してください。脆弱性の修正版が待機期間に入る場合は、影響する経路と公式の修正内容、配布元、署名を直ちに確認して緊急更新を判断します。未解消の指摘がある状態では監査を通過できません。
 
-直接依存は完全なバージョンで固定し、`package-lock.json` と一緒に更新します。`.npmrc` と `scripts/verify-lock.mjs` でローカルパスやGit、任意URLからの導入を防ぎ、npmの配布URLとSHA-512を確認します。インストール先のパス、直接依存の解決版、推移的依存のプレリリースも検査します。インストール時のスクリプトは許可していません。依存更新時は配布元とスクリプトの変更、非推奨表示、互換性、署名を再確認してください。
+npmレジストリから導入する直接依存は完全なバージョンで固定し、`package-lock.json` と一緒に更新します。推移的依存の上書きは、親の正確なバージョンと解決先を指定します。インストール前に `npm run verify:lock` で配布URL、SHA-512、安定版、非推奨表示、解決先、インストール用スクリプトを検査します。Git、任意のリモートURL、ローカルのアーカイブ、推移的依存から指定されたディレクトリは許可しません。
+
+非推奨の2つのパッケージには、既存の呼び出しに必要な機能だけを実装した非公開モジュールを使用します。`.npmrc` の `allow-directory=root` はプロジェクト直下のマニフェストからの指定に限りディレクトリの参照を認めます。ロック検査では下表の2件についてのみ、パス、利用元とそのバージョン、ファイル構成、公開禁止、依存・フックなし、ソースのSHA-256を照合します。`npm ls` には上流が使う読み込み名も表示されます。配布元は `compat/` 下のソースです。
 
 | 対象 | 判断 |
 | --- | --- |
 | Next.js、Firebase、Admin SDK、CLI | 対応する安定版に更新。ルール・認証・エミュレーターとビルドをまとめて検証 |
 | TypeScriptと静的解析 | TypeScript 7に移行し、型情報付きOxlintでNext.js、React、TypeScript、アクセシビリティ規則を検査。警告も失敗 |
-| `@types/node` | サポートする最小のメジャーバージョンに合わせ24系で固定 |
+| `@types/node` | 26.6.12に更新。型定義のほうが新しいAPIを含むので、Node.js 24でも実行して互換性を確認 |
 | `faye-websocket` 配下 | `websocket-driver` を修正版に指定し、ハンドシェイクの判定を検査 |
 | `archiver-utils` と `exegesis` 配下 | 旧 `glob` から更新し、両方の同期ファイル検索を検査 |
 | `jwks-rsa` 配下 | [Admin SDKのCommonJS互換性](https://github.com/firebase/firebase-admin-node/issues/3181) に対応するため `jose` 5.10.0をこの経路だけに指定。CLIの他の経路は6系。旧系列のため上流の修正や新しい勧告を継続確認 |
-| `pg-gateway` 0.3.0-beta.4 | Firebase CLIのData Connectエミュレーター用。上流が指定する現行版を開発依存に限定。このプロジェクトではAuthとFirestoreだけを起動。安定版が利用できるようになったらロック検査も更新 |
-| `json-ptr` 3.1.1 | 非推奨。Firebase CLIの `exegesis` が参照する開発依存。OpenAPIの処理に使われるため、信頼できる定義だけを扱い、上流の代替を追跡 |
-| `node-domexception` 1.0.0 | 非推奨。Admin SDKとFirebase CLIが `node-fetch` と `fetch-blob` 経由で参照。Node.js 24・26では標準のDOMExceptionをそのまま返す。上流の更新を継続確認 |
+| `firebase-tools@16.0.0` の `pg-gateway` | 最新の正式版0.2.4を開発用に限定。CLI初期化時のメッセージ定義と、実際に使用するAuth・Firestoreを検証。Data Connectの内蔵PGliteは0.3系のAPIを必要とするため、この構成では利用不可。設定追加時は検査を止めて再評価 |
+| `exegesis@4.3.0` の `json-ptr` | [開発用のJSON Pointer変換](../compat/openapi-pointer/index.cjs)に置換。Firebase AuthのOpenAPI定義で使う3操作だけを提供。オブジェクトの書き換えや外部参照の取得機能は持たない |
+| `fetch-blob@3.2.0` の `node-domexception` | [Node.js標準のDOMException](../compat/native-domexception/index.cjs)をそのまま渡す。ファイルが変化した際の `NotReadableError` を検証 |
 
 `npm run test:runtime` はESMのrequireを無効にしたNode.jsでもAdmin SDKが読み込めることを確認し、外部通信なしでテスト用RSA公開鍵の読み取りと未知の鍵IDの拒否を検証します。署名・失効検証はAdmin SDKが担当します。
+
+### 導入ツールとCI
+
+npm 11.19.1以上を使用し、運用では対応系列の最新安定版を推奨します。古いnpmはパッケージの参照先やスクリプトの制限をすべて解釈できません。`engine-strict` を有効にし、CIは `npm ci --ignore-scripts` の後に `npm ls --all` で解決結果を検査します。npm本体の同梱ライブラリはアプリのロックとは別管理です。[検証記録](VERIFICATION.md#導入ツールの確認)も参照してください。
 
 CIは実行権限を読み取りに限定し、チェックアウト後にトークンを保持しません。Actionsの参照はコミットSHAに固定し、外部PRに実プロジェクトの認証情報を渡しません。CIの24系では依存を導入する前に、SHA-256を検証したGitleaksでチェックアウトしたファイルを検査します。過去のコミットは別途履歴を検査してください。`npm audit` は開発依存も含めて実行し、検出の例外リストは設けていません。監査で既知の問題が検出されなかった場合でも、新規の脆弱性や未検査の上流コードが安全だとは保証できません。

@@ -3,6 +3,9 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import { createRequire } from "node:module";
+import { verifyAdapters } from "./verify-lock.mjs";
+
+verifyAdapters();
 
 const require = createRequire(import.meta.url);
 require("firebase-admin/auth");
@@ -30,6 +33,9 @@ assert.equal(
   true,
 );
 
+// Verify the actual consumers, including the transitive resolution of both local aliases.
+assert.equal(from("fetch-blob/from.js")("node-domexception"), globalThis.DOMException);
+
 // Firebase CLI uses these two synchronous APIs when finding source files.
 const firebase = from("firebase-tools");
 const archiver = createRequire(firebase.resolve("archiver"));
@@ -37,3 +43,8 @@ const utils = archiver("archiver-utils");
 assert.deepEqual(utils.file.expand("packag?.json"), ["package.json"]);
 const exegesis = createRequire(firebase.resolve("exegesis"));
 assert.deepEqual(exegesis("glob").sync("packag?.json"), ["package.json"]);
+assert.equal(exegesis("json-ptr"), require("../compat/openapi-pointer/index.cjs"));
+// CLI initialization enumerates these two code tables even without Data Connect.
+const gateway = firebase("pg-gateway");
+assert.equal(gateway.FrontendMessageCode.Terminate, 88);
+assert.ok(Object.keys(gateway.BackendMessageCode).length > 0);

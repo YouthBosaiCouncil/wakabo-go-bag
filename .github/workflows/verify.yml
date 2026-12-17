@@ -49,6 +49,8 @@ jobs:
           java-version: "25"
       - run: node scripts/verify-lock.mjs
       - run: npm ci --ignore-scripts
+      - name: Validate the installed dependency tree
+        run: npm ls --all > "${RUNNER_TEMP}/npm-tree.txt"
       - run: npm audit
       - run: npm audit signatures
       - run: npm run typecheck

@@ -1,8 +1,10 @@
 // A demo application must never inherit Web settings or service credentials
 // from the operator's shell. The CLI supplies the actual emulator endpoints.
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { localProject } from "../src/server/config.ts";
+import { verifyAdapters, verifyEmulators } from "./verify-lock.mjs";
 
 const modes = new Map([
   ["dev", "npm run seed && npm run dev"],
@@ -12,6 +14,9 @@ const modes = new Map([
 const command = modes.get(process.argv[2]);
 if (!command || process.env.VERCEL || process.env.VERCEL_ENV)
   throw new Error("Choose a local emulator task (dev, integration or browser).");
+
+verifyAdapters();
+verifyEmulators(JSON.parse(readFileSync(new URL("../firebase.json", import.meta.url), "utf8")));
 
 const env = { ...process.env };
 for (const name of Object.keys(env)) {

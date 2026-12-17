@@ -26,6 +26,7 @@
     "lucide-react": "1.94.0",
     "next": "16.5.3",
     "next-themes": "0.4.6",
+    "node-domexception": "file:compat/native-domexception",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1",
@@ -35,10 +36,11 @@
     "@axe-core/playwright": "4.14.1",
     "@firebase/rules-unit-testing": "6.0.0",
     "@playwright/test": "1.66.0",
-    "@types/node": "24.19.5",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "firebase-tools": "16.0.0",
+    "json-ptr": "file:compat/openapi-pointer",
     "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "tsx": "4.23.16",
@@ -46,20 +48,27 @@
     "vitest": "5.1.2"
   },
   "engines": {
-    "node": "^24.12.0 || ^26.0.0",
-    "npm": ">=11.10.0"
+    "node": "^24.15.0 || ^26.0.0",
+    "npm": ">=11.19.1"
   },
   "overrides": {
-    "faye-websocket": {
+    "archiver-utils@5.0.2": {
+      "glob": "14.0.9"
+    },
+    "exegesis@4.3.0": {
+      "glob": "14.0.9",
+      "json-ptr": "$json-ptr"
+    },
+    "faye-websocket@0.11.4": {
       "websocket-driver": "0.8.3"
     },
-    "archiver-utils": {
-      "glob": "14.0.9"
+    "fetch-blob@3.2.0": {
+      "node-domexception": "$node-domexception"
     },
-    "exegesis": {
-      "glob": "14.0.9"
+    "firebase-tools@16.0.0": {
+      "pg-gateway": "0.2.4"
     },
-    "jwks-rsa": {
+    "jwks-rsa@4.1.0": {
       "jose": "5.10.0"
     }
   },
